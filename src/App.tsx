@@ -16,6 +16,7 @@ import { AbaPaymentSection } from './components/AbaPaymentSection';
 import { ProcessGuide } from './components/ProcessGuide';
 import { Footer } from './components/Footer';
 import { FloatingActions } from './components/FloatingActions';
+import { LegalInfoModal, LegalPageKey } from './components/LegalInfoModal';
 import { subscribeStoreProducts, subscribeStorePublicSettings } from './lib/storeFirestore';
 
 export default function App() {
@@ -26,7 +27,7 @@ export default function App() {
   // Category & Filter state
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc' | 'rating'>('default');
+  const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc'>('default');
 
   // Modals & Drawers state
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -38,6 +39,10 @@ export default function App() {
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isAbaModalOpen, setIsAbaModalOpen] = useState(false);
   const [abaPaymentConfig, setAbaPaymentConfig] = useState<{ amount?: number; desc?: string }>({});
+  const [legalModalState, setLegalModalState] = useState<{ isOpen: boolean; tab: LegalPageKey }>({
+    isOpen: false,
+    tab: 'delivery',
+  });
 
   // Toast feedback
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -125,7 +130,46 @@ export default function App() {
 
   const [isFirestoreCatalogActive, setIsFirestoreCatalogActive] = useState(false);
 
-  // Fetch live products and settings (Firestore is authoritative once initialized)
+  // Private Owner Access via hidden URL (/admin, #admin, ?admin=1) or Ctrl/Cmd+Shift+A
+  useEffect(() => {
+    const checkHiddenAdminRoute = () => {
+      const path = window.location.pathname.toLowerCase();
+      const hash = window.location.hash.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      if (path === '/admin' || path === '/admin/' || hash === '#admin' || params.get('admin') === '1') {
+        setIsAdminOpen(true);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setIsAdminOpen(true);
+      }
+    };
+
+    checkHiddenAdminRoute();
+    window.addEventListener('hashchange', checkHiddenAdminRoute);
+    window.addEventListener('popstate', checkHiddenAdminRoute);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('hashchange', checkHiddenAdminRoute);
+      window.removeEventListener('popstate', checkHiddenAdminRoute);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  const handleCloseAdmin = () => {
+    setIsAdminOpen(false);
+    const path = window.location.pathname.toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    if (path === '/admin' || path === '/admin/' || hash === '#admin' || params.get('admin') === '1') {
+      window.history.replaceState({}, '', '/');
+    }
+  };
+
+  // Fetch live products and settings (Firestore is authoritative only when non-empty; never overwrite non-empty catalog with [])
   const refreshStoreData = async () => {
     try {
       const [prodRes, setRes] = await Promise.all([
@@ -135,7 +179,7 @@ export default function App() {
 
       if (!isFirestoreCatalogActive && prodRes.ok) {
         const prodData = await prodRes.json();
-        if (Array.isArray(prodData.products)) {
+        if (Array.isArray(prodData.products) && prodData.products.length > 0) {
           setProductsList(prodData.products);
         }
       }
@@ -154,12 +198,21 @@ export default function App() {
   useEffect(() => {
     refreshStoreData();
 
-    const unsubProducts = subscribeStoreProducts((liveProducts, initialized) => {
-      setIsFirestoreCatalogActive(initialized);
-      if (initialized) {
-        setProductsList(liveProducts);
+    const unsubProducts = subscribeStoreProducts(
+      (liveProducts, isFromCloud) => {
+        if (isFromCloud && Array.isArray(liveProducts) && liveProducts.length > 0) {
+          setIsFirestoreCatalogActive(true);
+          setProductsList(liveProducts);
+        } else {
+          setIsFirestoreCatalogActive(false);
+          setProductsList((prev) => (prev.length > 0 ? prev : PRODUCTS));
+        }
+      },
+      () => {
+        setIsFirestoreCatalogActive(false);
+        setProductsList((prev) => (prev.length > 0 ? prev : PRODUCTS));
       }
-    });
+    );
 
     const unsubSettings = subscribeStorePublicSettings((publicSettings) => {
       setStoreSettings((prev) => ({ ...prev, ...publicSettings }));
@@ -252,7 +305,6 @@ export default function App() {
       .sort((a, b) => {
         if (sortBy === 'price-asc') return a.priceUsd - b.priceUsd;
         if (sortBy === 'price-desc') return b.priceUsd - a.priceUsd;
-        if (sortBy === 'rating') return b.rating - a.rating;
         return 0;
       });
   }, [productsList, selectedCategory, searchQuery, sortBy]);
@@ -290,10 +342,19 @@ export default function App() {
   const totalCartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
 
   const scrollToProducts = () => {
-    const el = document.getElementById('products');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
+    requestAnimationFrame(() => {
+      const el = document.getElementById('products');
+      if (el) {
+        const top = el.getBoundingClientRect().top + window.scrollY - 92;
+        window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      }
+    });
+  };
+
+  const handleSelectCategoryAndScroll = (cat: string) => {
+    setSelectedCategory(cat);
+    setSearchQuery('');
+    scrollToProducts();
   };
 
   // FAQ accordion state
@@ -345,14 +406,10 @@ export default function App() {
           setCartInitialTab('cart');
           setIsCartOpen(true);
         }}
-        onSelectCategory={(cat) => {
-          setSelectedCategory(cat);
-          scrollToProducts();
-        }}
+        onSelectCategory={handleSelectCategoryAndScroll}
         activeCategory={selectedCategory}
         categories={dynamicCategories}
         onOpenAbaModal={() => handleOpenAbaModal()}
-        onOpenAdmin={() => setIsAdminOpen(true)}
         onOpenTrackOrder={() => handleOpenTrackOrder()}
         bannerText={storeSettings.bannerText}
         storeName={storeSettings.storeName}
@@ -366,7 +423,7 @@ export default function App() {
       />
 
       {/* Main Catalog Section (Placed directly below Hero for rapid mobile & desktop browsing) */}
-      <main id="products" className="max-w-6xl mx-auto px-3 sm:px-6 py-8 sm:py-14 flex-1 w-full">
+      <main id="products" className="scroll-mt-24 max-w-6xl mx-auto px-3 sm:px-6 py-8 sm:py-14 flex-1 w-full">
         {/* Editorial Section Header */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6 sm:mb-8">
           <div>
@@ -436,7 +493,6 @@ export default function App() {
               <option value="default">ពេញនិយមបំផុត</option>
               <option value="price-asc">តម្លៃទាប ទៅ ខ្ពស់</option>
               <option value="price-desc">តម្លៃខ្ពស់ ទៅ ទាប</option>
-              <option value="rating">ពិន្ទុវាយតម្លៃខ្ពស់</option>
             </select>
           </div>
         </div>
@@ -524,17 +580,14 @@ export default function App() {
       {/* Footer */}
       <Footer
         categories={dynamicCategories}
-        onSelectCategory={(cat) => {
-          setSelectedCategory(cat);
-          scrollToProducts();
-        }}
+        onSelectCategory={handleSelectCategoryAndScroll}
         onOpenAbaModal={() => handleOpenAbaModal()}
-        onOpenAdmin={() => setIsAdminOpen(true)}
         onOpenTrackOrder={() => handleOpenTrackOrder()}
         onOpenOrderHistory={() => {
           setCartInitialTab('history');
           setIsCartOpen(true);
         }}
+        onOpenLegal={(page) => setLegalModalState({ isOpen: true, tab: page })}
       />
 
       {/* Floating Action Buttons */}
@@ -595,11 +648,18 @@ export default function App() {
         initialQuery={trackInitialQuery}
       />
 
-      {/* Admin Panel (Order manager, product manager, telegram bot & store settings) */}
+      {/* Private Admin Panel (Accessible via /admin, #admin, ?admin=1, or Ctrl/Cmd+Shift+A) */}
       <AdminPanel
         isOpen={isAdminOpen}
-        onClose={() => setIsAdminOpen(false)}
+        onClose={handleCloseAdmin}
         onRefreshData={refreshStoreData}
+      />
+
+      {/* Legal & Delivery Info Modal */}
+      <LegalInfoModal
+        isOpen={legalModalState.isOpen}
+        initialTab={legalModalState.tab}
+        onClose={() => setLegalModalState((prev) => ({ ...prev, isOpen: false }))}
       />
 
       {/* ABA KHQR Modal */}

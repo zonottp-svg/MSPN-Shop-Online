@@ -24,6 +24,37 @@ export interface Product {
   reviewCount: number;
 }
 
+export type DeliveryZone = 'phnom_penh' | 'province';
+
+export const DELIVERY_FEES: Record<
+  DeliveryZone,
+  {
+    id: DeliveryZone;
+    labelKh: string;
+    shortLabelKh: string;
+    carrierKh: string;
+    feeUsd: number;
+    etaKh: string;
+  }
+> = {
+  phnom_penh: {
+    id: 'phnom_penh',
+    labelKh: 'រាជធានីភ្នំពេញ (ដឹកដល់ទីតាំង)',
+    shortLabelKh: 'ភ្នំពេញ',
+    carrierKh: 'Grab Express / ដឹកជញ្ជូនរហ័ស',
+    feeUsd: 1.5,
+    etaKh: 'ក្នុងថ្ងៃតែមួយ ឬ ១ ថ្ងៃ (ក្រោយទំនិញមកដល់ភ្នំពេញ)',
+  },
+  province: {
+    id: 'province',
+    labelKh: 'តាមបណ្តាខេត្ត (២៤ ខេត្ត-ក្រុង)',
+    shortLabelKh: 'តាមខេត្ត',
+    carrierKh: 'វីរៈប៊ុនថាំ (VET) / J&T Express',
+    feeUsd: 2.5,
+    etaKh: '១–៣ ថ្ងៃ (ក្រោយទំនិញមកដល់ភ្នំពេញ)',
+  },
+};
+
 export const PRODUCTS: Product[] = [
   {
     id: 'p-1',
@@ -33,14 +64,13 @@ export const PRODUCTS: Product[] = [
     category: 'clothing',
     categoryKh: 'ខោអាវ',
     priceUsd: 12.0,
-    originalPriceUsd: 16.0,
     image: '/assets/images/product_tshirt_streetwear_1794414887323.jpg',
     images: [
       '/assets/images/product_tshirt_streetwear_1794414887323.jpg',
       '/assets/images/product_tshirt_chalk_white_1794831962175.jpg',
       '/assets/images/hero_fashion_collection_1794414887257.jpg',
     ],
-    badge: 'ពេញនិយមខ្លាំង',
+    badge: 'Pre-Order',
     sizes: ['M (45-55kg)', 'L (55-65kg)', 'XL (65-75kg)', '2XL (75-88kg)'],
     colors: [
       {
@@ -59,9 +89,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/hero_fashion_collection_1794414887257.jpg',
       },
     ],
-    descriptionKh: 'សាច់ក្រណាត់កប្បាស Cotton 100% កម្រាស់ 260g ទន់ត្រជាក់ មិនយារ មិនចេញពណ៌ ម៉ូដទាន់សម័យបែប Streetwear Unisex ពាក់បានទាំងប្រុសទាំងស្រី។',
-    rating: 4.9,
-    reviewCount: 38,
+    descriptionKh:
+      'សាច់ក្រណាត់កប្បាស Cotton 100% កម្រាស់ 260g ទន់ត្រជាក់ មិនយារ មិនចេញពណ៌ ម៉ូដទាន់សម័យបែប Streetwear Unisex ពាក់បានទាំងប្រុសទាំងស្រី។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-2',
@@ -71,13 +102,12 @@ export const PRODUCTS: Product[] = [
     category: 'shoes',
     categoryKh: 'ស្បែកជើង',
     priceUsd: 25.0,
-    originalPriceUsd: 32.0,
     image: '/assets/images/product_sneakers_sport_1794414888593.jpg',
     images: [
       '/assets/images/product_sneakers_sport_1794414888593.jpg',
       '/assets/images/hero_fashion_collection_1794414887257.jpg',
     ],
-    badge: 'លក់ដាច់បំផុត',
+    badge: 'Pre-Order',
     sizes: ['39', '40', '41', '42', '43', '44'],
     colors: [
       {
@@ -91,9 +121,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/hero_fashion_collection_1794414887257.jpg',
       },
     ],
-    descriptionKh: 'បាតទន់ស្វិត បច្ចេកវិទ្យាខ្យល់ Cushion ដើររត់មិនឈឺជើង ទម្ងន់ស្រាល ងាយស្រួលពាក់ដើរលេង ធ្វើការ ឬហាត់ប្រាណ រចនាបថទាន់សម័យ។',
-    rating: 4.8,
-    reviewCount: 52,
+    descriptionKh:
+      'បាតទន់ស្វិត បច្ចេកវិទ្យាខ្យល់ Cushion ដើររត់មិនឈឺជើង ទម្ងន់ស្រាល ងាយស្រួលពាក់ដើរលេង ធ្វើការ ឬហាត់ប្រាណ រចនាបថទាន់សម័យ។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-3',
@@ -103,12 +134,9 @@ export const PRODUCTS: Product[] = [
     category: 'belts',
     categoryKh: 'ខ្សែក្រវ៉ាត់',
     priceUsd: 9.5,
-    originalPriceUsd: 14.0,
     image: '/assets/images/product_leather_belt_1794414888555.jpg',
-    images: [
-      '/assets/images/product_leather_belt_1794414888555.jpg',
-    ],
-    badge: 'គុណភាពខ្ពស់',
+    images: ['/assets/images/product_leather_belt_1794414888555.jpg'],
+    badge: 'Pre-Order',
     sizes: ['110cm (ចង្កេះ 28-32)', '115cm (ចង្កេះ 32-35)', '125cm (ចង្កេះ 35-39)'],
     colors: [
       {
@@ -122,9 +150,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/product_leather_belt_1794414888555.jpg',
       },
     ],
-    descriptionKh: 'ស្បែកគោសុទ្ធគុណភាពល្អ ជាប់ធន់មិនងាយបាក់ ក្បាលដែក Brushed Titanium រឹងមាំ មិនរបក មិនច្រេះ ត្រូវនឹងខោខូវប៊យ និងខោសាច់ក្រណាត់ធ្វើការ។',
-    rating: 4.9,
-    reviewCount: 44,
+    descriptionKh:
+      'ស្បែកគោសុទ្ធគុណភាពល្អ ជាប់ធន់មិនងាយបាក់ ក្បាលដែក Brushed Titanium រឹងមាំ មិនរបក មិនច្រេះ ត្រូវនឹងខោខូវប៊យ និងខោសាច់ក្រណាត់ធ្វើការ។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-4',
@@ -134,13 +163,12 @@ export const PRODUCTS: Product[] = [
     category: 'clothing',
     categoryKh: 'ខោអាវ',
     priceUsd: 16.0,
-    originalPriceUsd: 22.0,
     image: '/assets/images/product_denim_jeans_1794414888591.jpg',
     images: [
       '/assets/images/product_denim_jeans_1794414888591.jpg',
       '/assets/images/hero_fashion_collection_1794414887257.jpg',
     ],
-    badge: 'ពេញនិយម',
+    badge: 'Pre-Order',
     sizes: ['29', '30', '31', '32', '34', '36'],
     colors: [
       {
@@ -154,9 +182,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/hero_fashion_collection_1794414887257.jpg',
       },
     ],
-    descriptionKh: 'សាច់ខូវប៊យក្រាស់ល្មម បត់ជើងស្រួល មានថ្នេរ Selvedge ក្រហមប្រណិត កាត់ដេរទម្រង់ជើងត្រង់ Straight Fit ពាក់ត្រូវរាង និងមើលទៅខ្ពស់។',
-    rating: 4.7,
-    reviewCount: 29,
+    descriptionKh:
+      'សាច់ខូវប៊យក្រាស់ល្មម បត់ជើងស្រួល មានថ្នេរ Selvedge ក្រហមប្រណិត កាត់ដេរទម្រង់ជើងត្រង់ Straight Fit ពាក់ត្រូវរាង និងមើលទៅខ្ពស់។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-5',
@@ -166,7 +195,6 @@ export const PRODUCTS: Product[] = [
     category: 'clothing',
     categoryKh: 'ខោអាវ',
     priceUsd: 24.0,
-    originalPriceUsd: 30.0,
     image: '/assets/images/hero_fashion_collection_1794414887257.jpg',
     images: [
       '/assets/images/hero_fashion_collection_1794414887257.jpg',
@@ -192,9 +220,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/product_tshirt_chalk_white_1794831962175.jpg',
       },
     ],
-    descriptionKh: 'អាវក្រៅបែប Safari Tactical មានហោប៉ៅច្រើន ធន់នឹងការកកិត ការពារខ្យល់ និងកម្ដៅថ្ងៃ ម៉ូដយុវវ័យកំពុងពេញនិយមខ្លាំង។',
-    rating: 4.9,
-    reviewCount: 19,
+    descriptionKh:
+      'អាវក្រៅបែប Safari Tactical មានហោប៉ៅច្រើន ធន់នឹងការកកិត ការពារខ្យល់ និងកម្ដៅថ្ងៃ ម៉ូដយុវវ័យកំពុងពេញនិយមខ្លាំង។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-6',
@@ -204,10 +233,9 @@ export const PRODUCTS: Product[] = [
     category: 'shoes',
     categoryKh: 'ស្បែកជើង',
     priceUsd: 26.5,
-    originalPriceUsd: 35.0,
     image: '/assets/images/product_sneakers_sport_1794414888593.jpg',
     images: ['/assets/images/product_sneakers_sport_1794414888593.jpg'],
-    badge: 'ប្រណិត',
+    badge: 'Pre-Order',
     sizes: ['39', '40', '41', '42', '43', '44'],
     colors: [
       {
@@ -217,9 +245,10 @@ export const PRODUCTS: Product[] = [
       },
       { name: 'Classic Black/White', hex: '#111827' },
     ],
-    descriptionKh: 'ស្បែកជើងប៉ាតាក Streetwear កាលីបខ្ពស់ ស្បែក Microfiber រលោងងាយស្រួលជូតសម្អាត ជ័របាតស្វិតមិនរអិល ពាក់បានគ្រប់កម្មវិធី។',
-    rating: 4.8,
-    reviewCount: 31,
+    descriptionKh:
+      'ស្បែកជើងប៉ាតា Streetwear កាលីបខ្ពស់ ស្បែក Microfiber រលោងងាយស្រួលជូតសម្អាត ជ័របាតស្វិតមិនរអិល ពាក់បានគ្រប់កម្មវិធី។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-7',
@@ -229,18 +258,18 @@ export const PRODUCTS: Product[] = [
     category: 'belts',
     categoryKh: 'ខ្សែក្រវ៉ាត់',
     priceUsd: 11.0,
-    originalPriceUsd: 15.0,
     image: '/assets/images/product_leather_belt_1794414888555.jpg',
     images: ['/assets/images/product_leather_belt_1794414888555.jpg'],
-    badge: 'ងាយស្រួលប្រើ',
+    badge: 'Pre-Order',
     sizes: ['115cm (ចង្កេះ 28-34)', '125cm (ចង្កេះ 34-39)', '135cm (ចង្កេះ 39-44)'],
     colors: [
       { name: 'Onyx Black', hex: '#0f172a' },
       { name: 'Espresso Brown', hex: '#3e2723' },
     ],
-    descriptionKh: 'ខ្សែក្រវ៉ាត់ក្បាលស្វ័យប្រវត្តិ មិនបាច់ចោះរន្ធ ចុចចាក់សោរ និងពន្លាតបានស្រួល ស្បែកទន់ជាប់ធន់ ក្បាលដែក Alloy ស្រោបការពារស្នាមឆ្កូត។',
-    rating: 4.9,
-    reviewCount: 27,
+    descriptionKh:
+      'ខ្សែក្រវ៉ាត់ក្បាលស្វ័យប្រវត្តិ មិនបាច់ចោះរន្ធ ចុចចាក់សោរ និងពន្លាតបានស្រួល ស្បែកទន់ជាប់ធន់ ក្បាលដែក Alloy ស្រោបការពារស្នាមឆ្កូត។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-8',
@@ -250,19 +279,19 @@ export const PRODUCTS: Product[] = [
     category: 'accessories',
     categoryKh: 'គ្រឿងតុបតែង',
     priceUsd: 8.5,
-    originalPriceUsd: 12.0,
     image: '/assets/images/hero_fashion_collection_1794414887257.jpg',
     images: ['/assets/images/hero_fashion_collection_1794414887257.jpg'],
-    badge: 'ពេញនិយម',
+    badge: 'Pre-Order',
     sizes: ['Free Size (អាចសារ៉េបាន)'],
     colors: [
       { name: 'Corduroy Black', hex: '#1c1917' },
       { name: 'Dark Navy', hex: '#1e293b' },
       { name: 'Khaki Sand', hex: '#d6c7a1' },
     ],
-    descriptionKh: 'មួកក្រណាត់ Corduroy សរសៃឆ្នូត ម៉ូដកាលីប រួមជាមួយកាបូបយួរតូចដាក់ទូរសព្ទ កាត និងលុយ ងាយស្រួលដើរលេងចុងសប្តាហ៍។',
-    rating: 4.7,
-    reviewCount: 22,
+    descriptionKh:
+      'មួកក្រណាត់ Corduroy សរសៃឆ្នូត ម៉ូដកាលីប រួមជាមួយកាបូបយួរតូចដាក់ទូរសព្ទ កាត និងលុយ ងាយស្រួលដើរលេងចុងសប្តាហ៍។',
+    rating: 0,
+    reviewCount: 0,
   },
   {
     id: 'p-9',
@@ -272,7 +301,6 @@ export const PRODUCTS: Product[] = [
     category: 'watch',
     categoryKh: 'នាឡិកា',
     priceUsd: 38.0,
-    originalPriceUsd: 49.0,
     image: '/assets/images/product_luxury_watch_1794831962141.jpg',
     images: [
       '/assets/images/product_luxury_watch_1794831962141.jpg',
@@ -292,9 +320,10 @@ export const PRODUCTS: Product[] = [
         image: '/assets/images/product_leather_belt_1794414888555.jpg',
       },
     ],
-    descriptionKh: 'នាឡិកាដៃរចនាបថ Luxury Minimalist តួដែកអ៊ីណុក Brushed 316L ការពារទឹក 5ATM កញ្ចក់ Sapphire មិនងាយឆ្កូត ពាក់ទៅធ្វើការ ឬចូលរួមកម្មវិធីយ៉ាងថ្លៃថ្នូរ។',
-    rating: 5.0,
-    reviewCount: 18,
+    descriptionKh:
+      'នាឡិកាដៃរចនាបថ Luxury Minimalist តួដែកអ៊ីណុក Brushed 316L ការពារទឹក 5ATM កញ្ចក់ Sapphire មិនងាយឆ្កូត ពាក់ទៅធ្វើការ ឬចូលរួមកម្មវិធីយ៉ាងថ្លៃថ្នូរ។',
+    rating: 0,
+    reviewCount: 0,
   },
 ];
 

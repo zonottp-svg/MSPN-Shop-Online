@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { ShoppingBag, Send, Star, Check, ChevronLeft, ChevronRight, Images } from 'lucide-react';
+import { ShoppingBag, Send, Check, ChevronLeft, ChevronRight, Images } from 'lucide-react';
 import { Product, ProductColor, formatUsd, formatKhr, STORE_INFO } from '../data/products';
 
 interface ProductCardProps {
@@ -190,13 +190,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             </div>
           )}
 
-          {/* Category + Rating */}
+          {/* Category + Code */}
           <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-stone-500">
             <span className="font-semibold text-[#8C6A2E] truncate">{product.categoryKh}</span>
-            <div className="flex items-center gap-0.5 text-amber-500 font-ui font-semibold shrink-0">
-              <Star className="w-3 h-3 fill-[#C9A45C] text-[#C9A45C]" />
-              <span className="text-stone-700">{product.rating}</span>
-            </div>
+            <span className="text-[10px] font-ui font-medium text-stone-400 shrink-0">{product.code}</span>
           </div>
 
           {/* Product Title */}
@@ -214,11 +211,6 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             <span className="text-sm sm:text-lg font-extrabold text-[#111113] tabular-nums font-ui">
               {formatUsd(product.priceUsd)}
             </span>
-            {product.originalPriceUsd && (
-              <span className="text-[10px] sm:text-xs text-stone-400 line-through tabular-nums font-ui">
-                {formatUsd(product.originalPriceUsd)}
-              </span>
-            )}
             <span className="hidden sm:inline text-[11px] text-stone-500 tabular-nums ml-auto font-ui font-medium">
               ≈ {formatKhr(product.priceUsd)}
             </span>

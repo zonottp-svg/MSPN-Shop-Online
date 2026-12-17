@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, CheckCircle2, Upload, AlertCircle, ShoppingBag, ArrowLeft, ArrowRight, Send, CreditCard, ShieldCheck, Truck, Copy, Check } from 'lucide-react';
 import { CartItem } from '../types/cart';
 import { Order } from '../types/store';
-import { STORE_INFO, formatUsd, formatKhr } from '../data/products';
+import { STORE_INFO, DELIVERY_FEES, DeliveryZone, EXCHANGE_RATE, formatUsd, formatKhr } from '../data/products';
 import { AbaKhqrCard } from './AbaKhqrCard';
 import { auth } from '../lib/firebase';
 import { saveOrderInFirestore } from '../lib/storeFirestore';
@@ -30,6 +30,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [address, setAddress] = useState('');
   const [telegram, setTelegram] = useState('');
   const [note, setNote] = useState('');
+  const [deliveryZone, setDeliveryZone] = useState<DeliveryZone>('phnom_penh');
   const [paymentMethod, setPaymentMethod] = useState<'aba_khqr' | 'deposit_aba'>('aba_khqr');
 
   // Payment slip upload state
@@ -41,8 +42,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   if (!isOpen) return null;
 
-  const totalUsd = items.reduce((sum, item) => sum + item.product.priceUsd * item.quantity, 0);
-  const totalKhr = Math.round(totalUsd * 4100);
+  const subtotalUsd = items.reduce((sum, item) => sum + item.product.priceUsd * item.quantity, 0);
+  const activeDelivery = DELIVERY_FEES[deliveryZone];
+  const deliveryFeeUsd = activeDelivery.feeUsd;
+  const totalUsd = subtotalUsd + deliveryFeeUsd;
+  const totalKhr = Math.round(totalUsd * EXCHANGE_RATE);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -74,12 +78,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setIsSubmitting(true);
     setErrorMessage(null);
 
+    const deliverySummaryTag = `[ដឹកជញ្ជូន: ${activeDelivery.shortLabelKh} (${activeDelivery.carrierKh}) · ថ្លៃដឹក ${formatUsd(deliveryFeeUsd)} · ទំនិញ ${formatUsd(subtotalUsd)}]`;
+    const combinedNote = note.trim() ? `${note.trim()} | ${deliverySummaryTag}` : deliverySummaryTag;
+
     const orderPayload = {
       customerName: name.trim(),
       customerPhone: phone.trim(),
       customerAddress: address.trim(),
       customerTelegram: telegram.trim(),
-      customerNote: note.trim(),
+      customerNote: combinedNote,
       items: items.map((i) => ({
         productId: i.product.id,
         productCode: i.product.code,
@@ -240,15 +247,56 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
               </div>
 
-              {/* Order Summary Strip */}
-              <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl">
-                <div className="flex justify-between items-center text-xs text-neutral-600 mb-2">
+              {/* Delivery Zone Selector */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-800 mb-1.5">
+                  តំបន់ដឹកជញ្ជូន &amp; ថ្លៃសេវាដឹក <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {(Object.keys(DELIVERY_FEES) as DeliveryZone[]).map((zoneKey) => {
+                    const zone = DELIVERY_FEES[zoneKey];
+                    const selected = deliveryZone === zoneKey;
+                    return (
+                      <button
+                        key={zoneKey}
+                        type="button"
+                        onClick={() => setDeliveryZone(zoneKey)}
+                        className={`p-3 rounded-xl border text-left transition ${
+                          selected
+                            ? 'border-[#111113] bg-stone-100 ring-1 ring-[#111113]'
+                            : 'border-neutral-200 bg-white hover:border-neutral-400'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-neutral-900">{zone.labelKh}</span>
+                          <span className="font-mono font-extrabold text-rose-600 shrink-0">
+                            +{formatUsd(zone.feeUsd)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">{zone.carrierKh}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Order Summary Strip (Subtotal + Delivery Fee + Grand Total) */}
+              <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl space-y-1.5">
+                <div className="flex justify-between items-center text-xs text-neutral-600">
                   <span>ទំនិញសរុប ({items.reduce((s, i) => s + i.quantity, 0)} មុខ)៖</span>
-                  <span className="font-bold text-neutral-900 tabular-nums">
+                  <span className="font-semibold text-neutral-800 tabular-nums">{formatUsd(subtotalUsd)}</span>
+                </div>
+                <div className="flex justify-between items-center text-xs text-neutral-600">
+                  <span>ថ្លៃដឹកជញ្ជូន ({activeDelivery.shortLabelKh})៖</span>
+                  <span className="font-semibold text-neutral-800 tabular-nums">{formatUsd(deliveryFeeUsd)}</span>
+                </div>
+                <div className="flex justify-between items-center text-xs pt-1.5 border-t border-neutral-200">
+                  <span className="font-bold text-neutral-900">ទឹកប្រាក់សរុបទាំងអស់ (Total)៖</span>
+                  <span className="font-extrabold text-rose-600 tabular-nums text-sm">
                     {formatUsd(totalUsd)} ({formatKhr(totalUsd)})
                   </span>
                 </div>
-                <div className="text-[11px] text-neutral-500">
+                <div className="text-[11px] text-neutral-500 pt-1">
                   {items.map((i) => `${i.product.nameKh} (${i.selectedSize}) x${i.quantity}`).join(' · ')}
                 </div>
               </div>
@@ -275,6 +323,24 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           {/* STEP 2: Payment & Slip Upload */}
           {step === 'payment' && (
             <div className="space-y-5">
+              {/* Clear Breakdown Banner */}
+              <div className="p-3.5 bg-stone-50 border border-stone-200 rounded-xl text-xs space-y-1">
+                <div className="flex justify-between text-neutral-600">
+                  <span>តម្លៃទំនិញ ({items.reduce((s, i) => s + i.quantity, 0)} មុខ)៖</span>
+                  <span className="font-mono font-semibold">{formatUsd(subtotalUsd)}</span>
+                </div>
+                <div className="flex justify-between text-neutral-600">
+                  <span>ថ្លៃដឹកជញ្ជូន ({activeDelivery.shortLabelKh})៖</span>
+                  <span className="font-mono font-semibold">{formatUsd(deliveryFeeUsd)}</span>
+                </div>
+                <div className="flex justify-between items-baseline pt-1.5 border-t border-stone-200 font-bold text-neutral-900">
+                  <span>សរុបរួមទាំងអស់៖</span>
+                  <span className="text-rose-600 text-sm tabular-nums">
+                    {formatUsd(totalUsd)} ({formatKhr(totalUsd)})
+                  </span>
+                </div>
+              </div>
+
               {/* Payment Method Selector */}
               <div>
                 <label className="block text-xs font-semibold text-neutral-800 mb-2">
@@ -290,8 +356,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         : 'border-neutral-200 bg-white text-neutral-700'
                     }`}
                   >
-                    <p className="font-bold">ស្កេន ABA KHQR (ពេញលេញ)</p>
-                    <p className="text-[11px] text-neutral-500 mt-0.5">ទូទាត់ចំនួន {formatUsd(totalUsd)}</p>
+                    <p className="font-bold">ស្កេន ABA KHQR (១០០%)</p>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">ទូទាត់សរុប {formatUsd(totalUsd)}</p>
                   </button>
 
                   <button

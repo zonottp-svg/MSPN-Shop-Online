@@ -362,8 +362,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     <span>តម្លៃទំនិញសរុប</span>
                     <span className="font-mono">{formatUsd(totalUsd)}</span>
                   </div>
+                  <div className="flex justify-between items-center text-[11px] text-neutral-500">
+                    <span>ថ្លៃដឹកជញ្ជូន (គិតពេលបញ្ជាទិញ)</span>
+                    <span>$1.50 ភ្នំពេញ / $2.50 ខេត្ត</span>
+                  </div>
                   <div className="flex justify-between items-baseline pt-1 border-t border-neutral-200/60">
-                    <span className="font-bold text-neutral-900 text-sm">ទឹកប្រាក់សរុប (Total)</span>
+                    <span className="font-bold text-neutral-900 text-sm">សរុបទំនិញ (Subtotal)</span>
                     <div className="text-right">
                       <span className="text-lg font-black text-rose-600 tabular-nums">
                         {formatUsd(totalUsd)}

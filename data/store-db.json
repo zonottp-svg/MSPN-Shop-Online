@@ -19,15 +19,14 @@
   "products": [
     {
       "id": "p-1",
-      "code": "SPH-TS01",
+      "code": "MSPN-TS01",
       "nameKh": "អាវយឺតដៃខ្លី Streetwear ម៉ូដថ្មី Heavy Cotton",
       "nameEn": "Urban Archive Heavyweight T-Shirt",
       "category": "clothing",
       "categoryKh": "ខោអាវ",
       "priceUsd": 12,
-      "originalPriceUsd": 16,
       "image": "/assets/images/product_tshirt_streetwear_1794414887323.jpg",
-      "badge": "ពេញនិយមខ្លាំង",
+      "badge": "Pre-Order",
       "sizes": [
         "M (45-55kg)",
         "L (55-65kg)",
@@ -52,8 +51,8 @@
         }
       ],
       "descriptionKh": "សាច់ក្រណាត់កប្បាស Cotton 100% កម្រាស់ 260g ទន់ត្រជាក់ មិនយារ មិនចេញពណ៌ ម៉ូដទាន់សម័យបែប Streetwear Unisex ពាក់បានទាំងប្រុសទាំងស្រី។",
-      "rating": 4.9,
-      "reviewCount": 38,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_tshirt_streetwear_1794414887323.jpg",
         "/assets/images/product_tshirt_chalk_white_1794831962175.jpg",
@@ -62,15 +61,14 @@
     },
     {
       "id": "p-2",
-      "code": "SPH-SN02",
+      "code": "MSPN-SN02",
       "nameKh": "ស្បែកជើងប៉ាតា Sneaker Sport ស្រាលស្រួលជើង",
       "nameEn": "Aesthetic Runner Sport Sneakers",
       "category": "shoes",
       "categoryKh": "ស្បែកជើង",
       "priceUsd": 25,
-      "originalPriceUsd": 32,
       "image": "/assets/images/product_sneakers_sport_1794414888593.jpg",
-      "badge": "លក់ដាច់បំផុត",
+      "badge": "Pre-Order",
       "sizes": [
         "39",
         "40",
@@ -92,8 +90,8 @@
         }
       ],
       "descriptionKh": "បាតទន់ស្វិត បច្ចេកវិទ្យាខ្យល់ Cushion ដើររត់មិនឈឺជើង ទម្ងន់ស្រាល ងាយស្រួលពាក់ដើរលេង ធ្វើការ ឬហាត់ប្រាណ រចនាបថទាន់សម័យ។",
-      "rating": 4.8,
-      "reviewCount": 52,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_sneakers_sport_1794414888593.jpg",
         "/assets/images/hero_fashion_collection_1794414887257.jpg"
@@ -101,15 +99,14 @@
     },
     {
       "id": "p-3",
-      "code": "SPH-BT03",
+      "code": "MSPN-BT03",
       "nameKh": "ខ្សែក្រវ៉ាត់ស្បែកបុរស ប្រណិត ក្បាលដែកមិនច្រេះ",
       "nameEn": "Forge & Anvil Genuine Leather Belt",
       "category": "belts",
       "categoryKh": "ខ្សែក្រវ៉ាត់",
       "priceUsd": 9.5,
-      "originalPriceUsd": 14,
       "image": "/assets/images/product_leather_belt_1794414888555.jpg",
-      "badge": "គុណភាពខ្ពស់",
+      "badge": "Pre-Order",
       "sizes": [
         "110cm (ចង្កេះ 28-32)",
         "115cm (ចង្កេះ 32-35)",
@@ -128,8 +125,8 @@
         }
       ],
       "descriptionKh": "ស្បែកគោសុទ្ធគុណភាពល្អ ជាប់ធន់មិនងាយបាក់ ក្បាលដែក Brushed Titanium រឹងមាំ មិនរបក មិនច្រេះ ត្រូវនឹងខោខូវប៊យ និងខោសាច់ក្រណាត់ធ្វើការ។",
-      "rating": 4.9,
-      "reviewCount": 44,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_leather_belt_1794414888555.jpg"
       ]
@@ -142,9 +139,8 @@
       "category": "clothing",
       "categoryKh": "ខោអាវ",
       "priceUsd": 16,
-      "originalPriceUsd": 22,
       "image": "/assets/images/product_denim_jeans_1794414888591.jpg",
-      "badge": "ពេញនិយម",
+      "badge": "Pre-Order",
       "sizes": [
         "29",
         "30",
@@ -166,8 +162,8 @@
         }
       ],
       "descriptionKh": "សាច់ខូវប៊យក្រាស់ល្មម បត់ជើងស្រួល មានថ្នេរ Selvedge ក្រហមប្រណិត កាត់ដេរទម្រង់ជើងត្រង់ Straight Fit ពាក់ត្រូវរាង និងមើលទៅខ្ពស់។",
-      "rating": 4.7,
-      "reviewCount": 29,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_denim_jeans_1794414888591.jpg",
         "/assets/images/hero_fashion_collection_1794414887257.jpg"
@@ -181,7 +177,6 @@
       "category": "clothing",
       "categoryKh": "ខោអាវ",
       "priceUsd": 24,
-      "originalPriceUsd": 30,
       "image": "/assets/images/hero_fashion_collection_1794414887257.jpg",
       "badge": "ម៉ូដថ្មី",
       "sizes": [
@@ -208,8 +203,8 @@
         }
       ],
       "descriptionKh": "អាវក្រៅបែប Safari Tactical មានហោប៉ៅច្រើន ធន់នឹងការកកិត ការពារខ្យល់ និងកម្ដៅថ្ងៃ ម៉ូដយុវវ័យកំពុងពេញនិយមខ្លាំង។",
-      "rating": 4.9,
-      "reviewCount": 19,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/hero_fashion_collection_1794414887257.jpg",
         "/assets/images/product_tshirt_streetwear_1794414887323.jpg",
@@ -224,9 +219,8 @@
       "category": "shoes",
       "categoryKh": "ស្បែកជើង",
       "priceUsd": 26.5,
-      "originalPriceUsd": 35,
       "image": "/assets/images/product_sneakers_sport_1794414888593.jpg",
-      "badge": "ប្រណិត",
+      "badge": "Pre-Order",
       "sizes": [
         "39",
         "40",
@@ -246,9 +240,9 @@
           "hex": "#111827"
         }
       ],
-      "descriptionKh": "ស្បែកជើងប៉ាតាក Streetwear កាលីបខ្ពស់ ស្បែក Microfiber រលោងងាយស្រួលជូតសម្អាត ជ័របាតស្វិតមិនរអិល ពាក់បានគ្រប់កម្មវិធី។",
-      "rating": 4.8,
-      "reviewCount": 31,
+      "descriptionKh": "ស្បែកជើងប៉ាតា Streetwear កាលីបខ្ពស់ ស្បែក Microfiber រលោងងាយស្រួលជូតសម្អាត ជ័របាតស្វិតមិនរអិល ពាក់បានគ្រប់កម្មវិធី។",
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_sneakers_sport_1794414888593.jpg"
       ]
@@ -261,9 +255,8 @@
       "category": "belts",
       "categoryKh": "ខ្សែក្រវ៉ាត់",
       "priceUsd": 11,
-      "originalPriceUsd": 15,
       "image": "/assets/images/product_leather_belt_1794414888555.jpg",
-      "badge": "ងាយស្រួលប្រើ",
+      "badge": "Pre-Order",
       "sizes": [
         "115cm (ចង្កេះ 28-34)",
         "125cm (ចង្កេះ 34-39)",
@@ -280,8 +273,8 @@
         }
       ],
       "descriptionKh": "ខ្សែក្រវ៉ាត់ក្បាលស្វ័យប្រវត្តិ មិនបាច់ចោះរន្ធ ចុចចាក់សោរ និងពន្លាតបានស្រួល ស្បែកទន់ជាប់ធន់ ក្បាលដែក Alloy ស្រោបការពារស្នាមឆ្កូត។",
-      "rating": 4.9,
-      "reviewCount": 27,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/product_leather_belt_1794414888555.jpg"
       ]
@@ -294,9 +287,8 @@
       "category": "accessories",
       "categoryKh": "គ្រឿងតុបតែង",
       "priceUsd": 8.5,
-      "originalPriceUsd": 12,
       "image": "/assets/images/hero_fashion_collection_1794414887257.jpg",
-      "badge": "ពេញនិយម",
+      "badge": "Pre-Order",
       "sizes": [
         "Free Size (អាចសារ៉េបាន)"
       ],
@@ -315,8 +307,8 @@
         }
       ],
       "descriptionKh": "មួកក្រណាត់ Corduroy សរសៃឆ្នូត ម៉ូដកាលីប រួមជាមួយកាបូបយួរតូចដាក់ទូរសព្ទ កាត និងលុយ ងាយស្រួលដើរលេងចុងសប្តាហ៍។",
-      "rating": 4.7,
-      "reviewCount": 22,
+      "rating": 0,
+      "reviewCount": 0,
       "images": [
         "/assets/images/hero_fashion_collection_1794414887257.jpg"
       ]
@@ -329,7 +321,6 @@
       "category": "watch",
       "categoryKh": "នាឡិកា",
       "priceUsd": 38,
-      "originalPriceUsd": 49,
       "image": "/assets/images/product_luxury_watch_1794831962141.jpg",
       "images": [
         "/assets/images/product_luxury_watch_1794831962141.jpg",
@@ -352,8 +343,8 @@
         }
       ],
       "descriptionKh": "នាឡិកាដៃរចនាបថ Luxury Minimalist តួដែកអ៊ីណុក Brushed 316L ការពារទឹក 5ATM កញ្ចក់ Sapphire មិនងាយឆ្កូត ពាក់ទៅធ្វើការ ឬចូលរួមកម្មវិធីយ៉ាងថ្លៃថ្នូរ។",
-      "rating": 5,
-      "reviewCount": 18
+      "rating": 0,
+      "reviewCount": 0
     }
   ],
   "orders": []

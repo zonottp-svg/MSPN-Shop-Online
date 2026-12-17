@@ -1,5 +1,5 @@
 import React from 'react';
-import { ShoppingBag, Send, Truck, SlidersHorizontal } from 'lucide-react';
+import { ShoppingBag, Send, Truck } from 'lucide-react';
 import { STORE_INFO } from '../data/products';
 
 interface CategoryTab {
@@ -14,7 +14,6 @@ interface NavbarProps {
   activeCategory: string;
   categories?: CategoryTab[];
   onOpenAbaModal: () => void;
-  onOpenAdmin: () => void;
   onOpenTrackOrder: () => void;
   bannerText?: string;
   storeName?: string;
@@ -27,7 +26,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeCategory,
   categories,
   onOpenAbaModal,
-  onOpenAdmin,
   onOpenTrackOrder,
   bannerText,
   storeName,
@@ -117,17 +115,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <Truck className="w-3.5 h-3.5 text-[#8C6A2E]" />
             <span>តាមដាន</span>
-          </button>
-
-          {/* Admin Quick Trigger */}
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            className="h-10 px-2.5 sm:px-3 text-xs font-ui font-semibold text-stone-600 hover:text-[#111113] hover:bg-stone-100 rounded-xl inline-flex items-center gap-1 transition"
-            title="ផ្ទាំងគ្រប់គ្រង Admin"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 sm:hidden" />
-            <span className="hidden sm:inline">Admin</span>
           </button>
 
           {/* Telegram Quick Link (Desktop) */}

@@ -5,7 +5,6 @@ import {
   Send,
   CreditCard,
   Clock,
-  Star,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -206,19 +205,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         {/* Right Column: Info & Sticky Bottom Purchase Bar */}
         <div className="md:w-[52%] flex flex-col flex-1 overflow-hidden bg-white">
           <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-            {/* Category & Rating */}
+            {/* Category & Code */}
             <div className="flex items-center gap-2 text-xs text-stone-500">
               <span className="font-semibold text-[#8C6A2E] uppercase tracking-wider">
                 {product.categoryKh}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-ui text-stone-400">{product.code}</span>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1 font-ui font-medium">
-                <Star className="w-3.5 h-3.5 fill-[#C9A45C] text-[#C9A45C]" />
-                <span className="text-stone-800">{product.rating}</span>
-                <span className="text-stone-400">({product.reviewCount})</span>
-              </div>
             </div>
 
             {/* Title & Editorial Subtitle */}
@@ -236,11 +229,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <span className="text-2xl font-extrabold text-[#111113] tabular-nums font-ui">
                 {formatUsd(product.priceUsd)}
               </span>
-              {product.originalPriceUsd && (
-                <span className="text-sm text-stone-400 line-through tabular-nums font-ui">
-                  {formatUsd(product.originalPriceUsd)}
-                </span>
-              )}
               <span className="text-xs sm:text-sm text-stone-500 tabular-nums font-ui font-medium ml-auto">
                 ≈ {formatKhr(product.priceUsd)}
               </span>

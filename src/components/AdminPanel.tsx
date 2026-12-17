@@ -177,9 +177,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
       // Subscribe immediately to Firestore live products & orders
       unsubProducts?.();
-      unsubProducts = subscribeStoreProducts((liveProducts) => {
-        if (!cancelled) setProducts(liveProducts);
-      });
+      unsubProducts = subscribeStoreProducts(
+        (liveProducts) => {
+          if (!cancelled) setProducts(liveProducts);
+        },
+        undefined,
+        { allowEmpty: true }
+      );
 
       unsubOrders?.();
       unsubOrders = subscribeAdminOrders(
@@ -240,7 +244,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
       if (!authorized) {
         await signOut(auth);
         throw new Error(
-          `គណនី "${cred.user.email || ''}" មិនមែនជាម្ចាស់ហាងទេ។ សូមចូលដោយប្រើគណនី ${ADMIN_EMAIL} ។`
+          'គណនី Google នេះមិនមានសិទ្ធិជា Admin ទេ។ សូមចូលដោយប្រើគណនីម្ចាស់ហាងដែលបានអនុញ្ញាត។'
         );
       }
       setAdminUser(cred.user);
@@ -888,7 +892,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
               <div>
                 <h3 className="font-bold text-neutral-900 text-base">ចូលផ្ទាំងគ្រប់គ្រង Admin</h3>
                 <p className="text-xs text-neutral-500 mt-1">
-                  សម្រាប់គណនីម្ចាស់ហាង <span className="font-mono text-neutral-700">{ADMIN_EMAIL}</span>
+                  សម្រាប់ម្ចាស់ហាងដែលមានសិទ្ធិអនុញ្ញាតប៉ុណ្ណោះ
                 </p>
               </div>
 
@@ -1264,7 +1268,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {products.length === 0 ? (
+                  <div className="py-14 text-center bg-white rounded-2xl border border-neutral-200 p-6 space-y-3">
+                    <Package className="w-10 h-10 text-neutral-300 mx-auto" />
+                    <p className="font-bold text-neutral-800 text-sm">មិនទាន់មានទំនិញក្នុង Cloud Database ទេ</p>
+                    <p className="text-xs text-neutral-500 max-w-md mx-auto">
+                      ចុចប៊ូតុងខាងក្រោមដើម្បីបញ្ចូលទំនិញគំរូ ៩ មុខចូល Cloud ជាអចិន្ត្រៃយ៍ ឬចុច "+ បន្ថែមទំនិញថ្មី"។
+                    </p>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setIsLoading(true);
+                        try {
+                          await ensureCatalogSeededInFirestore(undefined, true);
+                          showNotification('success', 'បានបញ្ចូលទំនិញគំរូ ៩ មុខចូល Cloud ជោគជ័យ!');
+                          onRefreshData?.();
+                        } catch (err: any) {
+                          showNotification('error', err?.message || 'មិនអាចបញ្ចូលទំនិញបានទេ');
+                        } finally {
+                          setIsLoading(false);
+                        }
+                      }}
+                      disabled={isLoading}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#111113] hover:bg-neutral-800 text-white rounded-xl text-xs font-bold transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-[#C9A45C]" />
+                      <span>បញ្ចូលទំនិញគំរូ ៩ មុខចូល Cloud</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {products.map((prod) => (
                     <div
                       key={prod.id}
@@ -1333,6 +1366,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                     </div>
                   ))}
                 </div>
+                )}
               </div>
             )}
 

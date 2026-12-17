@@ -107,8 +107,8 @@ function buildProductPayload(product: Partial<Product>, idOverride?: string) {
     sizes: normalizedSizes.length > 0 ? normalizedSizes : ['Free Size'],
     colors: normalizedColors,
     descriptionKh: String(product.descriptionKh || '').trim().slice(0, 4000),
-    rating: Number.isFinite(Number(product.rating)) ? Math.min(5, Math.max(0, Number(product.rating))) : 5.0,
-    reviewCount: Number.isFinite(Number(product.reviewCount)) ? Math.max(0, Number(product.reviewCount)) : 1,
+    rating: Number.isFinite(Number(product.rating)) ? Math.min(5, Math.max(0, Number(product.rating))) : 0,
+    reviewCount: Number.isFinite(Number(product.reviewCount)) ? Math.max(0, Number(product.reviewCount)) : 0,
     sortOrder: Number.isFinite(Number((product as any).sortOrder))
       ? Number((product as any).sortOrder)
       : Date.now(),
@@ -128,38 +128,47 @@ function buildProductPayload(product: Partial<Product>, idOverride?: string) {
 }
 
 export function subscribeStoreProducts(
-  onData: (products: Product[], catalogInitialized: boolean) => void,
-  onError?: (err: Error) => void
+  onData: (products: Product[], isFromCloud: boolean) => void,
+  onError?: (err: Error) => void,
+  options?: { allowEmpty?: boolean }
 ) {
+  const allowEmpty = Boolean(options?.allowEmpty);
   let latestProducts: Product[] = [];
   let catalogInitialized = false;
   let productsLoaded = false;
-  let settingsLoaded = false;
 
   const emitIfReady = () => {
     if (!productsLoaded) return;
-    if (catalogInitialized || latestProducts.length > 0) {
+    if (latestProducts.length > 0) {
       onData(latestProducts, true);
-    } else if (settingsLoaded) {
+    } else if (allowEmpty && catalogInitialized) {
+      onData([], true);
+    } else {
+      // Never overwrite storefront with an empty catalog; preserve seed products as fallback
       onData(PRODUCTS, false);
     }
   };
 
-  const productsQuery = query(collection(db, 'products'), orderBy('sortOrder', 'desc'));
+  const productsQuery = collection(db, 'products');
   const unsubProducts = onSnapshot(
     productsQuery,
     (snapshot) => {
       productsLoaded = true;
-      latestProducts = snapshot.docs.map((d) => {
-        const raw = d.data();
-        return {
-          ...raw,
-          id: d.id,
-        } as Product;
-      });
+      latestProducts = snapshot.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            ...raw,
+            id: d.id,
+          } as Product & { sortOrder?: number };
+        })
+        .sort((a: any, b: any) => (Number(b.sortOrder) || 0) - (Number(a.sortOrder) || 0));
       emitIfReady();
     },
     (error) => {
+      if (!allowEmpty) {
+        onData(PRODUCTS, false);
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, 'products');
       } catch (wrapped: any) {
@@ -171,7 +180,6 @@ export function subscribeStoreProducts(
   const unsubStoreMeta = onSnapshot(
     doc(db, 'settings', 'store'),
     (snap) => {
-      settingsLoaded = true;
       catalogInitialized = Boolean(snap.exists() && snap.data()?.catalogInitialized === true);
       emitIfReady();
     },
@@ -209,10 +217,13 @@ export function subscribeStorePublicSettings(onData: (settings: Partial<StoreSet
 }
 
 /**
- * Seeds the default 9 products + store settings ONCE in Firestore when `catalogInitialized` is not yet true.
- * Once `catalogInitialized === true`, deleting products removes them permanently and they will NEVER resurrect.
+ * Seeds the default 9 products + store settings in Firestore when needed.
+ * Note: Once products exist in Firestore, deleting individual products keeps them deleted.
  */
-export async function ensureCatalogSeededInFirestore(initialApiProducts?: Product[]): Promise<void> {
+export async function ensureCatalogSeededInFirestore(
+  initialApiProducts?: Product[],
+  forceReseedIfEmpty = false
+): Promise<void> {
   const storeRef = doc(db, 'settings', 'store');
   let storeSnap;
   try {
@@ -221,15 +232,16 @@ export async function ensureCatalogSeededInFirestore(initialApiProducts?: Produc
     handleFirestoreError(err, OperationType.GET, 'settings/store');
   }
 
-  if (storeSnap.exists() && storeSnap.data()?.catalogInitialized === true) {
-    return;
-  }
-
   let existingProductsSnap;
   try {
     existingProductsSnap = await getDocs(collection(db, 'products'));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'products');
+  }
+
+  const alreadyInitialized = storeSnap.exists() && storeSnap.data()?.catalogInitialized === true;
+  if (alreadyInitialized && (!existingProductsSnap.empty || !forceReseedIfEmpty)) {
+    return;
   }
 
   const batch = writeBatch(db);
