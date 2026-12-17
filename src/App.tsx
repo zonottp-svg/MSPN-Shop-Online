@@ -390,12 +390,12 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF9F6] flex flex-col text-[#111113]">
+    <div className="min-h-screen w-full max-w-full bg-[#FAF9F6] flex flex-col text-[#111113] overflow-x-hidden">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 right-4 sm:right-6 z-50 bg-[#111113] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl border border-stone-700 flex items-center gap-2 animate-fade-in">
-          <Check className="w-4 h-4 text-[#E6D5B8]" />
-          <span>{toastMessage}</span>
+        <div className="fixed top-20 right-3 sm:right-6 z-50 max-w-[calc(100vw-1.5rem)] bg-[#111113] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl border border-stone-700 flex items-center gap-2 animate-fade-in">
+          <Check className="w-4 h-4 text-[#E6D5B8] shrink-0" />
+          <span className="truncate">{toastMessage}</span>
         </div>
       )}
 
@@ -423,7 +423,7 @@ export default function App() {
       />
 
       {/* Main Catalog Section (Placed directly below Hero for rapid mobile & desktop browsing) */}
-      <main id="products" className="scroll-mt-24 max-w-6xl mx-auto px-3 sm:px-6 py-8 sm:py-14 flex-1 w-full">
+      <main id="products" className="scroll-mt-24 max-w-6xl mx-auto px-3 sm:px-6 pt-8 pb-20 sm:pt-14 sm:pb-24 flex-1 w-full min-w-0">
         {/* Editorial Section Header */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6 sm:mb-8">
           <div>
@@ -448,7 +448,7 @@ export default function App() {
               placeholder="ស្វែងរកតាមឈ្មោះ ឬកូដ (MSPN-...)"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 h-10 text-xs bg-white rounded-xl border border-stone-200 focus:outline-hidden focus:border-[#111113] transition"
+              className="w-full pl-9 pr-8 h-10 text-sm sm:text-xs bg-white rounded-xl border border-stone-200 focus:outline-hidden focus:border-[#111113] transition"
             />
             {searchQuery && (
               <button
@@ -516,7 +516,7 @@ export default function App() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-5">
             {filteredProducts.map((product) => (
               <ProductCard
                 key={product.id}
@@ -537,7 +537,7 @@ export default function App() {
       <AbaPaymentSection />
 
       {/* FAQ & Trust Q&A Section */}
-      <section className="py-12 sm:py-16 px-4 sm:px-6 bg-white border-t border-stone-200">
+      <section className="py-12 sm:py-16 pb-16 sm:pb-20 px-4 sm:px-6 bg-white border-t border-stone-200">
         <div className="max-w-3xl mx-auto">
           <div className="text-center mb-8">
             <span className="font-ui text-[11px] font-semibold text-[#8C6A2E] uppercase tracking-[0.22em]">
@@ -639,6 +639,7 @@ export default function App() {
           showToast(`ការបញ្ជាទិញ #${order.id} ទទួលបានជោគជ័យ!`);
         }}
         onTrackOrder={(orderId) => handleOpenTrackOrder(orderId)}
+        onOpenTerms={() => setLegalModalState({ isOpen: true, tab: 'terms' })}
       />
 
       {/* Public Track Order Modal */}

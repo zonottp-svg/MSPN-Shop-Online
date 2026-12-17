@@ -135,6 +135,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               </span>
             </div>
 
+            {/* Sample Image Label (រូបគំរូ) */}
+            {(activeImage || product.image || '').startsWith('/assets/images/') && (
+              <span className="absolute bottom-3 left-3 bg-white/92 backdrop-blur-md text-[#111113] text-[11px] font-bold px-2.5 py-1 rounded-md border border-stone-200 shadow-xs pointer-events-none">
+                រូបគំរូ (រង់ចាំរូបភាពផលិតផលពិត)
+              </span>
+            )}
+
             {/* Gallery Prev / Next Controls */}
             {galleryImages.length > 1 && (
               <>

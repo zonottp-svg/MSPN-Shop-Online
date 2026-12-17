@@ -75,7 +75,7 @@ function buildProductPayload(product: Partial<Product>, idOverride?: string) {
   const primaryImage =
     (typeof product.image === 'string' && product.image.trim()) ||
     rawGallery[0] ||
-    '/assets/images/product_tshirt_streetwear_1794414887323.jpg';
+    '/assets/images/blank_black_tshirt_1797500316678.jpg';
   const normalizedGallery = rawGallery.length > 0 ? rawGallery : [primaryImage];
 
   const normalizedSizes =
@@ -149,6 +149,15 @@ export function subscribeStoreProducts(
     }
   };
 
+  const LEGACY_IMAGE_MAP: Record<string, string> = {
+    '/assets/images/product_tshirt_streetwear_1794414887323.jpg': '/assets/images/blank_black_tshirt_1797500316678.jpg',
+    '/assets/images/product_tshirt_chalk_white_1794831962175.jpg': '/assets/images/clean_tshirt_chalk_white.jpg',
+    '/assets/images/product_sneakers_sport_1794414888593.jpg': '/assets/images/blank_sport_sneakers_1797500317064.jpg',
+    '/assets/images/product_leather_belt_1794414888555.jpg': '/assets/images/clean_leather_belt_brown.jpg',
+    '/assets/images/product_luxury_watch_1794831962141.jpg': '/assets/images/clean_luxury_watch.jpg',
+  };
+  const remapImg = (url?: string) => (url && LEGACY_IMAGE_MAP[url]) || url;
+
   const productsQuery = collection(db, 'products');
   const unsubProducts = onSnapshot(
     productsQuery,
@@ -156,10 +165,15 @@ export function subscribeStoreProducts(
       productsLoaded = true;
       latestProducts = snapshot.docs
         .map((d) => {
-          const raw = d.data();
+          const raw = d.data() as any;
           return {
             ...raw,
             id: d.id,
+            image: remapImg(raw.image) || '/assets/images/blank_black_tshirt_1797500316678.jpg',
+            images: Array.isArray(raw.images) ? raw.images.map((u: string) => remapImg(u) || u) : undefined,
+            colors: Array.isArray(raw.colors)
+              ? raw.colors.map((c: any) => ({ ...c, ...(c.image ? { image: remapImg(c.image) } : {}) }))
+              : [],
           } as Product & { sortOrder?: number };
         })
         .sort((a: any, b: any) => (Number(b.sortOrder) || 0) - (Number(a.sortOrder) || 0));

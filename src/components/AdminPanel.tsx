@@ -704,6 +704,68 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
     });
   };
 
+  const handleQuickReplaceProductPhoto = async (prod: Product, file: File) => {
+    try {
+      setIsLoading(true);
+      const compressed = await compressImageFile(file);
+      const prevCover = prod.image;
+      const existingGallery = Array.isArray(prod.images) ? prod.images.filter((u) => u && u !== prevCover) : [];
+      const nextGallery = Array.from(new Set([compressed, ...existingGallery]));
+      const nextColors = (prod.colors || []).map((c, idx) =>
+        c.image === prevCover || (idx === 0 && !c.image) ? { ...c, image: compressed } : c
+      );
+
+      await ensureCatalogSeededInFirestore();
+      const updated = await updateProductInFirestore({
+        ...prod,
+        id: prod.id,
+        image: compressed,
+        images: nextGallery,
+        colors: nextColors,
+      });
+
+      fetch(`/api/admin/products/${prod.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin, product: updated }),
+      }).catch(() => {});
+
+      setProducts((prev) => prev.map((p) => (p.id === prod.id ? { ...p, ...updated } : p)));
+      showNotification('success', `បានប្តូររូបភាព "${prod.nameKh}" ជោគជ័យ!`);
+      onRefreshData?.();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'មិនអាចប្តូររូបភាពបានទេ');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleReplaceModalCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFile(file);
+      setProductFormError(null);
+      setEditingProduct((prev) => {
+        if (!prev) return prev;
+        const oldCover = prev.image;
+        const filtered = (Array.isArray(prev.images) ? prev.images : []).filter((u) => u && u !== oldCover);
+        const nextGallery = Array.from(new Set([dataUrl, ...filtered]));
+        const nextColors = (prev.colors || []).map((c, idx) =>
+          c.image === oldCover || (idx === 0 && !c.image) ? { ...c, image: dataUrl } : c
+        );
+        return {
+          ...prev,
+          image: dataUrl,
+          images: nextGallery,
+          colors: nextColors,
+        };
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleColorImageUpload = async (colorIdx: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1127,7 +1189,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
                             {/* Ordered Items */}
                             <div className="space-y-1">
-                              <p className="font-semibold text-neutral-700">ទំនិញដែលបានកុម្ម៉ង់ ({order.items.length} មុខ)៖</p>
+                              <p className="font-semibold text-neutral-700">
+                                ទំនិញដែលបានកុម្ម៉ង់ ({order.items.reduce((s, it) => s + (it.quantity || 1), 0)} មុខ)៖
+                              </p>
                               <div className="space-y-1 text-neutral-600 max-h-24 overflow-y-auto">
                                 {order.items.map((it, idx) => (
                                   <div key={idx} className="border-b border-neutral-50 pb-1">
@@ -1243,7 +1307,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                       resetTaobaoImportState();
                       setNewGalleryUrl('');
                       setIsCustomCategoryMode(false);
-                      const defaultImg = '/assets/images/product_tshirt_streetwear_1794414887323.jpg';
+                      const defaultImg = '/assets/images/blank_black_tshirt_1797500316678.jpg';
                       setEditingProduct({
                         code: `MSPN-${Date.now().toString().slice(-4)}`,
                         nameKh: '',
@@ -1255,7 +1319,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                         images: [defaultImg],
                         sourceUrl: '',
                         badge: 'ម៉ូដថ្មី',
-                        sizes: ['M', 'L', 'XL', '2XL'],
+                        sizes: ['M (45-55kg)', 'L (55-65kg)', 'XL (65-75kg)', '2XL (75-88kg)'],
                         colors: [{ name: 'ខ្មៅ (Black)', hex: '#171717', image: defaultImg }],
                         descriptionKh: '',
                       });
@@ -1310,6 +1374,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                           referrerPolicy="no-referrer"
                           className="w-20 h-20 rounded-xl object-cover bg-neutral-100 border"
                         />
+                        {prod.image?.startsWith('/assets/images/') && (
+                          <span className="absolute top-1 left-1 bg-white/95 text-[#111113] text-[9px] font-bold px-1.5 py-0.5 rounded border border-stone-200 shadow-2xs">
+                            រូបគំរូ
+                          </span>
+                        )}
                         {Array.isArray(prod.images) && prod.images.length > 1 && (
                           <span className="absolute -bottom-1 -right-1 bg-[#111113] text-white text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-md border border-white">
                             +{prod.images.length - 1}
@@ -1329,7 +1398,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                         <p className="text-xs font-bold text-neutral-900 tabular-nums mt-1">
                           {formatUsd(prod.priceUsd)}
                         </p>
-                        <div className="flex items-center gap-2 mt-2 pt-2 border-t border-neutral-100">
+                        <div className="flex items-center flex-wrap gap-2 mt-2 pt-2 border-t border-neutral-100">
+                          <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold cursor-pointer transition">
+                            <Upload className="w-3 h-3" />
+                            <span>ប្តូររូប</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleQuickReplaceProductPhoto(prod, file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                           <button
                             type="button"
                             onClick={() => {
@@ -1898,26 +1981,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
               {/* Multi-Photo Gallery Manager */}
               <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <label className="block font-bold text-neutral-900">
                       រូបភាពទំនិញច្រើនសន្លឹក (Gallery Photos) *
                     </label>
                     <p className="text-[10px] text-neutral-500">
-                      បង្ហោះរូបបានច្រើនសន្លឹកព្រមគ្នា ហើយចុចលើរូបណាមួយដើម្បីតាំងជា "រូបមេ"
+                      ប្តូររូបមេរហ័ស ឬបង្ហោះច្រើនសន្លឹក ហើយចុចលើរូបណាមួយដើម្បីតាំងជា "រូបមេ"
                     </p>
                   </div>
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111113] text-white text-[11px] font-bold hover:bg-neutral-800 cursor-pointer transition shrink-0">
-                    <ImageIcon className="w-3.5 h-3.5 text-[#C9A45C]" />
-                    <span>+ បង្ហោះច្រើនសន្លឹក</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleMultiGalleryUpload}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer transition">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>ប្តូររូបមេ</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleReplaceModalCover}
+                        className="hidden"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111113] text-white text-[11px] font-bold hover:bg-neutral-800 cursor-pointer transition">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#C9A45C]" />
+                      <span>+ បន្ថែមរូប</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleMultiGalleryUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 {/* Gallery Grid Preview */}

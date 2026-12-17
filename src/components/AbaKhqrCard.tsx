@@ -52,14 +52,14 @@ export const AbaKhqrCard: React.FC<AbaKhqrCardProps> = ({
         )}
 
         {/* Main Card Body */}
-        <div className="p-6 text-center bg-gradient-to-b from-white to-neutral-50/80">
+        <div className="p-4 sm:p-6 text-center bg-gradient-to-b from-white to-neutral-50/80">
           <p className="text-xs text-neutral-500 font-medium mb-1">ស្កេនទូទាត់ជាមួយគ្រប់កម្មវិធីធនាគារក្នុងប្រទេសកម្ពុជា</p>
           <p className="text-xs text-neutral-400 mb-4">ABA Mobile · Bakong · Wing · ACLEDA · Canadia</p>
 
           {/* Official Scannable ABA QR Image */}
-          <div className="relative group inline-block p-2 sm:p-2.5 bg-white rounded-2xl shadow-md border-2 border-neutral-200/90 hover:border-cyan-500 transition-all">
+          <div className="relative group inline-block max-w-full p-2 sm:p-2.5 bg-white rounded-2xl shadow-md border-2 border-neutral-200/90 hover:border-cyan-500 transition-all">
             <div
-              className="relative w-64 sm:w-72 mx-auto rounded-xl overflow-hidden bg-neutral-100 cursor-pointer"
+              className="relative w-full max-w-[15.5rem] sm:max-w-[18rem] mx-auto rounded-xl overflow-hidden bg-neutral-100 cursor-pointer"
               onClick={() => setIsZoomed(true)}
               title="ចុចដើម្បីពង្រីករូបភាព QR Code"
             >

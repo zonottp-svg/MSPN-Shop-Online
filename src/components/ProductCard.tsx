@@ -74,7 +74,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   return (
     <div
       onClick={() => onViewDetails(product)}
-      className="group bg-white rounded-2xl border border-stone-200/90 overflow-hidden hover:border-stone-300 hover:shadow-[0_14px_34px_rgba(17,17,19,0.06)] transition-all duration-300 cursor-pointer flex flex-col justify-between"
+      className="group min-w-0 bg-white rounded-2xl border border-stone-200/90 overflow-hidden hover:border-stone-300 hover:shadow-[0_14px_34px_rgba(17,17,19,0.06)] transition-all duration-300 cursor-pointer flex flex-col justify-between"
     >
       {/* Portrait Editorial Gallery Frame */}
       <div className="relative aspect-[4/5] w-full bg-[#F4F2EE] overflow-hidden">
@@ -93,12 +93,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </div>
         )}
 
-        {/* Single Frosted Corner Badge */}
+        {/* Top Corner Badges */}
         <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
           <span className="bg-[#111113]/85 backdrop-blur-md text-[#E6D5B8] text-[9px] sm:text-[10px] font-ui font-semibold tracking-wider px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md uppercase">
             {product.badge || 'Pre-Order'}
           </span>
         </div>
+
+        {/* Sample Image Label (រូបគំរូ) */}
+        {(activeImage || product.image || '').startsWith('/assets/images/') && (
+          <span className="absolute bottom-2 left-2 bg-white/90 backdrop-blur-md text-[#111113] text-[10px] font-bold px-2 py-0.5 rounded-md border border-stone-200/80 shadow-2xs pointer-events-none">
+            រូបគំរូ
+          </span>
+        )}
 
         {/* Multi-Photo Counter Tag */}
         {galleryImages.length > 1 && (

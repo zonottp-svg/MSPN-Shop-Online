@@ -297,7 +297,7 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                                     {isCompleted ? <Check className="w-3.5 h-3.5" /> : idx + 1}
                                   </div>
                                   <span
-                                    className={`text-[10px] sm:text-[11px] font-semibold mt-1.5 text-center max-w-[70px] sm:max-w-[85px] leading-tight ${
+                                    className={`text-[9px] sm:text-[11px] font-semibold mt-1.5 text-center max-w-[56px] sm:max-w-[85px] leading-tight ${
                                       isCurrent
                                         ? 'text-rose-600 font-bold'
                                         : isCompleted
@@ -369,7 +369,9 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                       {/* Items & Shipping summary */}
                       <div className="pt-2 border-t border-neutral-100 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                         <div>
-                          <p className="font-semibold text-neutral-800 mb-1.5">ទំនិញដែលបានកុម្ម៉ង់ ({order.items.length})៖</p>
+                          <p className="font-semibold text-neutral-800 mb-1.5">
+                            ទំនិញដែលបានកុម្ម៉ង់ ({order.items.reduce((s, it) => s + (it.quantity || 1), 0)} មុខ)៖
+                          </p>
                           <div className="space-y-1 text-neutral-600 text-[11px]">
                             {order.items.map((it, idx) => (
                               <div key={idx} className="flex justify-between">

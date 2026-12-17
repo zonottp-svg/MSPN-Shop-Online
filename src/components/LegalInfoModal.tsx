@@ -34,7 +34,7 @@ export const LegalInfoModal: React.FC<LegalInfoModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-xs transition-opacity animate-fade-in"
+      className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-xs transition-opacity animate-fade-in"
       onClick={onClose}
     >
       <div

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, Upload, AlertCircle, ShoppingBag, ArrowLeft, ArrowRight, Send, CreditCard, ShieldCheck, Truck, Copy, Check } from 'lucide-react';
 import { CartItem } from '../types/cart';
 import { Order } from '../types/store';
@@ -13,6 +13,7 @@ interface CheckoutModalProps {
   items: CartItem[];
   onOrderSuccess: (order: Order) => void;
   onTrackOrder?: (orderId: string) => void;
+  onOpenTerms?: () => void;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
@@ -21,6 +22,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   items,
   onOrderSuccess,
   onTrackOrder,
+  onOpenTerms,
 }) => {
   const [step, setStep] = useState<'info' | 'payment' | 'success'>('info');
 
@@ -33,15 +35,27 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [deliveryZone, setDeliveryZone] = useState<DeliveryZone>('phnom_penh');
   const [paymentMethod, setPaymentMethod] = useState<'aba_khqr' | 'deposit_aba'>('aba_khqr');
 
-  // Payment slip upload state
+  // Payment slip & terms confirmation state
   const [slipImage, setSlipImage] = useState<string | null>(null);
+  const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) {
+      setStep('info');
+      setAgreedToTerms(false);
+      setErrorMessage(null);
+      setCompletedOrder(null);
+      setSlipImage(null);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
+  const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
   const subtotalUsd = items.reduce((sum, item) => sum + item.product.priceUsd * item.quantity, 0);
   const activeDelivery = DELIVERY_FEES[deliveryZone];
   const deliveryFeeUsd = activeDelivery.feeUsd;
@@ -75,6 +89,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const handleSubmitOrder = async () => {
+    if (!agreedToTerms) {
+      setErrorMessage('សូមធីក "ខ្ញុំបានអាន និងយល់ព្រមតាមលក្ខខណ្ឌ" មុននឹងបញ្ជាក់ការបញ្ជាទិញ');
+      return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
 
@@ -283,7 +302,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* Order Summary Strip (Subtotal + Delivery Fee + Grand Total) */}
               <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl space-y-1.5">
                 <div className="flex justify-between items-center text-xs text-neutral-600">
-                  <span>ទំនិញសរុប ({items.reduce((s, i) => s + i.quantity, 0)} មុខ)៖</span>
+                  <span>ទំនិញសរុប ({totalItemCount} មុខ)៖</span>
                   <span className="font-semibold text-neutral-800 tabular-nums">{formatUsd(subtotalUsd)}</span>
                 </div>
                 <div className="flex justify-between items-center text-xs text-neutral-600">
@@ -326,7 +345,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* Clear Breakdown Banner */}
               <div className="p-3.5 bg-stone-50 border border-stone-200 rounded-xl text-xs space-y-1">
                 <div className="flex justify-between text-neutral-600">
-                  <span>តម្លៃទំនិញ ({items.reduce((s, i) => s + i.quantity, 0)} មុខ)៖</span>
+                  <span>តម្លៃទំនិញ ({totalItemCount} មុខ)៖</span>
                   <span className="font-mono font-semibold">{formatUsd(subtotalUsd)}</span>
                 </div>
                 <div className="flex justify-between text-neutral-600">
@@ -346,7 +365,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <label className="block text-xs font-semibold text-neutral-800 mb-2">
                   ជ្រើសរើសវិធីសាស្ត្រទូទាត់ប្រាក់៖
                 </label>
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('aba_khqr')}
@@ -376,10 +395,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </div>
 
               {/* ABA KHQR Card */}
-              <div className="bg-slate-50 p-4 rounded-2xl border border-neutral-200">
+              <div className="bg-slate-50 p-3 sm:p-4 rounded-2xl border border-neutral-200">
                 <AbaKhqrCard
                   amountUsd={paymentMethod === 'deposit_aba' ? totalUsd * 0.5 : totalUsd}
-                  orderDescription={`កុម្ម៉ង់ទំនិញ ${items.length} មុខ សម្រាប់ ${name}`}
+                  orderDescription={`កុម្ម៉ង់ទំនិញ ${totalItemCount} មុខ សម្រាប់ ${name}`}
                   showCardHeader={false}
                 />
               </div>
@@ -425,8 +444,40 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </label>
               </div>
 
+              {/* Required Terms & Conditions Checkbox */}
+              <div className="p-3.5 bg-stone-50 border border-stone-200 rounded-xl">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={agreedToTerms}
+                    onChange={(e) => {
+                      setAgreedToTerms(e.target.checked);
+                      if (e.target.checked) setErrorMessage(null);
+                    }}
+                    required
+                    className="mt-0.5 w-4 h-4 rounded border-stone-300 text-[#111113] focus:ring-[#111113] accent-[#111113] cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs text-neutral-800 leading-relaxed font-medium">
+                    ខ្ញុំបានអាន និងយល់ព្រមតាមលក្ខខណ្ឌ{' '}
+                    <span className="text-red-500 font-bold">*</span>
+                    {onOpenTerms && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenTerms();
+                        }}
+                        className="ml-1.5 text-[#8C6A2E] hover:underline font-semibold"
+                      >
+                        (មើលលក្ខខណ្ឌ &amp; ការដឹកជញ្ជូន)
+                      </button>
+                    )}
+                  </span>
+                </label>
+              </div>
+
               {/* Navigation buttons */}
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setStep('info')}
@@ -440,8 +491,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSubmitOrder}
-                  disabled={isSubmitting}
-                  className="inline-flex items-center gap-2 px-6 py-3 text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 rounded-xl shadow-md transition disabled:opacity-50"
+                  disabled={isSubmitting || !agreedToTerms}
+                  className="inline-flex items-center gap-2 px-5 sm:px-6 py-3 text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 rounded-xl shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isSubmitting ? (
                     <span>កំពុងបញ្ជូន...</span>
@@ -513,7 +564,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <div className="flex justify-between text-neutral-600 text-[11px]">
                   <span>ទូរសព្ទ៖ <strong>{completedOrder.customerPhone}</strong></span>
-                  <span>សរុប៖ <strong>{formatUsd(completedOrder.totalUsd)}</strong></span>
+                  <span>
+                    សរុប ({completedOrder.items.reduce((s, it) => s + (it.quantity || 1), 0)} មុខ)៖{' '}
+                    <strong>{formatUsd(completedOrder.totalUsd)}</strong>
+                  </span>
                 </div>
                 <div className="text-[11px] text-neutral-500">
                   ទីតាំងដឹកជញ្ជូន៖ {completedOrder.customerAddress}

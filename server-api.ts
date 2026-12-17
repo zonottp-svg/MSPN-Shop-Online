@@ -386,7 +386,7 @@ app.post('/api/orders', async (req, res) => {
     tgMessage += `📝 <b>ចំណាំ៖</b> ${escapeTelegramHtml(newOrder.customerNote)}\n`;
   }
   tgMessage += `━━━━━━━━━━━━━━━━━━━━\n`;
-  tgMessage += `📦 <b>ទំនិញដែលបានកុម្ម៉ង់ (${newOrder.items.length} មុខ)៖</b>\n`;
+  tgMessage += `📦 <b>ទំនិញដែលបានកុម្ម៉ង់ (${newOrder.items.reduce((s: number, it: any) => s + (Number(it.quantity) || 1), 0)} មុខ)៖</b>\n`;
 
   newOrder.items.forEach((item, idx) => {
     tgMessage += `${idx + 1}. <b>${escapeTelegramHtml(item.productNameKh)}</b> (${escapeTelegramHtml(item.productCode)})\n`;
