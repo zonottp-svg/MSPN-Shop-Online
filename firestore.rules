@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneHash(h) {
+      return h is string && h.size() == 64 && h.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -147,6 +151,41 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidOrderTrackingPublic(data) {
+      return data.keys().hasAll([
+        'id', 'paymentMethod', 'paymentStatus', 'itemsSummary',
+        'totalUsd', 'totalKhr', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'paymentMethod', 'paymentStatus', 'itemsSummary',
+        'totalUsd', 'totalKhr', 'carrierName', 'trackingNumber',
+        'estimatedArrival', 'trackingNote', 'orderDate', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.paymentMethod in ['aba_khqr', 'deposit_aba'] &&
+      data.paymentStatus in ['pending', 'verified', 'china_transit', 'arrived_phnom_penh', 'delivered', 'cancelled'] &&
+      data.itemsSummary is list && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 50 &&
+      data.itemsSummary[0] is map &&
+      data.totalUsd is number && data.totalUsd >= 0 && data.totalUsd <= 1000000 &&
+      data.totalKhr is number && data.totalKhr >= 0 && data.totalKhr <= 5000000000 &&
+      (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120)) &&
+      (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 120)) &&
+      (!('estimatedArrival' in data) || (data.estimatedArrival is string && data.estimatedArrival.size() <= 120)) &&
+      (!('trackingNote' in data) || (data.trackingNote is string && data.trackingNote.size() <= 500)) &&
+      (!('orderDate' in data) || (data.orderDate is string && data.orderDate.size() <= 64)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPhoneTrackingIndex(data) {
+      return data.keys().hasAll(['phoneHash', 'orderIds', 'updatedAt']) &&
+      data.keys().hasOnly(['phoneHash', 'orderIds', 'updatedAt']) &&
+      isValidPhoneHash(data.phoneHash) &&
+      data.orderIds is list && data.orderIds.size() >= 1 && data.orderIds.size() <= 50 &&
+      data.orderIds[0] is string && data.orderIds[0].size() >= 1 && data.orderIds[0].size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
       data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
@@ -230,14 +269,17 @@ service cloud.firestore {
         incoming().id == orderId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        incoming().paymentStatus in ['pending', 'verified'] &&
-        !('trackingNumber' in incoming()) &&
-        !('carrierName' in incoming()) &&
-        !('estimatedArrival' in incoming()) &&
-        !('trackingNote' in incoming()) &&
         (
           isAdmin() ||
-          (isVerifiedUser() && incoming().customerUid == request.auth.uid)
+          (
+            isVerifiedUser() &&
+            incoming().customerUid == request.auth.uid &&
+            incoming().paymentStatus in ['pending', 'verified'] &&
+            !('trackingNumber' in incoming()) &&
+            !('carrierName' in incoming()) &&
+            !('estimatedArrival' in incoming()) &&
+            !('trackingNote' in incoming())
+          )
         );
       allow update: if isAdmin() &&
         isValidId(orderId) &&
@@ -254,7 +296,49 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // 5. Admins Directory
+    // 5. Public Non-PII Order Tracking Snapshot (Single-doc get only; list strictly forbidden)
+    match /orderTracking/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidId(orderId) &&
+        isValidOrderTrackingPublic(incoming()) &&
+        incoming().id == orderId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(orderId) &&
+        isValidOrderTrackingPublic(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'paymentMethod', 'paymentStatus', 'itemsSummary',
+          'totalUsd', 'totalKhr', 'carrierName', 'trackingNumber',
+          'estimatedArrival', 'trackingNote', 'orderDate', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 6. Hashed Phone Tracking Lookup Index (Single-doc SHA-256 get only; list strictly forbidden)
+    match /phoneTracking/{phoneHash} {
+      allow get: if isValidPhoneHash(phoneHash);
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidPhoneHash(phoneHash) &&
+        isValidPhoneTrackingIndex(incoming()) &&
+        incoming().phoneHash == phoneHash &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidPhoneHash(phoneHash) &&
+        isValidPhoneTrackingIndex(incoming()) &&
+        incoming().phoneHash == existing().phoneHash &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['orderIds', 'updatedAt']);
+      allow delete: if isAdmin() && isValidPhoneHash(phoneHash);
+    }
+
+    // 7. Admins Directory
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == uid));
       allow list: if isAdmin();

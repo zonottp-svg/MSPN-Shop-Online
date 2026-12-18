@@ -44,6 +44,9 @@ import {
   subscribeAdminOrders,
   updateOrderInFirestore,
   deleteOrderFromFirestore,
+  saveOrderInFirestore,
+  syncOrderTrackingToFirestore,
+  ensureOrdersSyncedToTracking,
 } from '../lib/storeFirestore';
 import { Order, StoreSettings } from '../types/store';
 import { Product, formatUsd, formatKhr } from '../data/products';
@@ -185,15 +188,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
         { allowEmpty: true }
       );
 
+      let currentFsIds = new Set<string>();
       unsubOrders?.();
       unsubOrders = subscribeAdminOrders(
         (fsOrders) => {
-          if (!cancelled) setOrders(fsOrders);
+          if (cancelled) return;
+          currentFsIds = new Set(fsOrders.map((o) => o.id));
+          setOrders((prev) => {
+            const byId = new Map(fsOrders.map((o) => [o.id, o]));
+            prev.forEach((o) => {
+              if (!byId.has(o.id)) byId.set(o.id, o);
+            });
+            return Array.from(byId.values()).sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+          });
+          ensureOrdersSyncedToTracking(fsOrders).catch((err) =>
+            console.warn('Order tracking sync warning:', err)
+          );
         },
         (err) => console.warn('Firestore orders listener warning:', err)
       );
 
-      // One-time safe seed from API/defaults + load settings
+      // One-time safe seed from API/defaults + load settings & sync API orders into Firestore
       try {
         let apiProducts: Product[] | undefined;
         let apiSettings: Partial<StoreSettings> | undefined;
@@ -216,9 +233,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
         await ensureCatalogSeededInFirestore(apiProducts);
         const fullSettings = await loadAdminSettingsFromFirestore(apiSettings);
+        const activePin = fullSettings.adminPin || pin || '1234';
         if (!cancelled) {
           setSettings(fullSettings);
           if (fullSettings.adminPin) setPin(fullSettings.adminPin);
+        }
+
+        // Also pull any API orders not yet in Firestore and sync them to Firestore + tracking
+        try {
+          const ordRes = await fetch('/api/admin/orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: activePin }),
+          });
+          const ordData = await safeParseJson(ordRes);
+          if (!cancelled && ordRes.ok && !ordData._nonJson && Array.isArray(ordData.orders)) {
+            const apiOrders = ordData.orders as Order[];
+            const missingInFs = apiOrders.filter((o) => !currentFsIds.has(o.id));
+            if (missingInFs.length > 0) {
+              setOrders((prev) => {
+                const byId = new Map(prev.map((o) => [o.id, o]));
+                apiOrders.forEach((o) => {
+                  if (!byId.has(o.id)) byId.set(o.id, o);
+                });
+                return Array.from(byId.values()).sort(
+                  (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+                );
+              });
+              await Promise.allSettled(
+                missingInFs.map(async (ord) => {
+                  await saveOrderInFirestore(ord);
+                  await syncOrderTrackingToFirestore(ord);
+                })
+              );
+            }
+          }
+        } catch {
+          // Ignore API order sync error
         }
       } catch (initErr: any) {
         console.error('Admin Firestore init error:', initErr);
@@ -318,18 +369,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
   // Order status update
   const handleUpdateOrderStatus = async (orderId: string, newStatus: string) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    const nowIso = new Date().toISOString();
     try {
-      await updateOrderInFirestore(orderId, {
-        paymentStatus: newStatus as Order['paymentStatus'],
-      });
+      await updateOrderInFirestore(
+        orderId,
+        {
+          paymentStatus: newStatus as Order['paymentStatus'],
+        },
+        targetOrder
+      );
       fetch(`/api/admin/orders/${orderId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin, status: newStatus }),
+        body: JSON.stringify({ pin, status: newStatus, orderSnapshot: targetOrder }),
       }).catch(() => {});
       setOrders((prev) =>
         prev.map((o) =>
-          o.id === orderId ? { ...o, paymentStatus: newStatus as Order['paymentStatus'] } : o
+          o.id === orderId
+            ? { ...o, paymentStatus: newStatus as Order['paymentStatus'], updatedAt: nowIso }
+            : o
         )
       );
       showNotification('success', 'បានកែប្រែស្ថានភាពការបញ្ជាទិញជោគជ័យ!');
@@ -354,15 +413,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
     e.preventDefault();
     if (!trackingOrder) return;
     setIsLoading(true);
+    const nowIso = new Date().toISOString();
 
     try {
-      await updateOrderInFirestore(trackingOrder.id, {
-        carrierName: trackingForm.carrierName,
-        trackingNumber: trackingForm.trackingNumber,
-        estimatedArrival: trackingForm.estimatedArrival,
-        trackingNote: trackingForm.trackingNote,
-        paymentStatus: trackingForm.paymentStatus,
-      });
+      await updateOrderInFirestore(
+        trackingOrder.id,
+        {
+          carrierName: trackingForm.carrierName,
+          trackingNumber: trackingForm.trackingNumber,
+          estimatedArrival: trackingForm.estimatedArrival,
+          trackingNote: trackingForm.trackingNote,
+          paymentStatus: trackingForm.paymentStatus,
+        },
+        trackingOrder
+      );
 
       fetch(`/api/admin/orders/${trackingOrder.id}/tracking`, {
         method: 'PATCH',
@@ -374,6 +438,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
           estimatedArrival: trackingForm.estimatedArrival,
           trackingNote: trackingForm.trackingNote,
           paymentStatus: trackingForm.paymentStatus,
+          orderSnapshot: trackingOrder,
         }),
       }).catch(() => {});
 
@@ -387,6 +452,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                 estimatedArrival: trackingForm.estimatedArrival,
                 trackingNote: trackingForm.trackingNote,
                 paymentStatus: trackingForm.paymentStatus,
+                updatedAt: nowIso,
               }
             : o
         )
@@ -403,8 +469,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
   // Delete Order (In-App execution without window.confirm)
   const executeDeleteOrder = async (orderId: string) => {
     setIsDeleting(true);
+    const targetOrder = orders.find((o) => o.id === orderId) || orderToDelete;
     try {
-      await deleteOrderFromFirestore(orderId);
+      await deleteOrderFromFirestore(orderId, targetOrder?.customerPhone);
       fetch(`/api/admin/orders/${orderId}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
@@ -1086,28 +1153,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
             {/* TAB 1: ORDERS MANAGEMENT */}
             {activeTab === 'orders' && (
-              <div className="flex-1 p-6 overflow-y-auto space-y-4">
+              <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4">
                 {/* Status Filter */}
                 <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center gap-1 text-xs">
+                  <div className="flex items-center flex-wrap gap-1.5 text-xs">
                     <span className="text-neutral-500 font-medium mr-1">ចម្រោះតាម៖</span>
-                    {['all', 'pending', 'verified', 'china_transit', 'delivered'].map((st) => (
-                      <button
-                        key={st}
-                        onClick={() => setOrderStatusFilter(st)}
-                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
-                          orderStatusFilter === st
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-100'
-                        }`}
-                      >
-                        {st === 'all' && 'ទាំងអស់'}
-                        {st === 'pending' && 'រង់ចាំពិនិត្យ'}
-                        {st === 'verified' && 'បានផ្ទៀងផ្ទាត់'}
-                        {st === 'china_transit' && 'កំពុងដឹកពីចិន'}
-                        {st === 'delivered' && 'បានដឹកជញ្ជូន'}
-                      </button>
-                    ))}
+                    {[
+                      { id: 'all', label: 'ទាំងអស់' },
+                      { id: 'pending', label: 'រង់ចាំពិនិត្យ' },
+                      { id: 'verified', label: 'បានផ្ទៀងផ្ទាត់' },
+                      { id: 'china_transit', label: 'កំពុងដឹកពីចិន' },
+                      { id: 'arrived_phnom_penh', label: 'មកដល់ភ្នំពេញ' },
+                      { id: 'delivered', label: 'បានដឹកជញ្ជូន' },
+                      { id: 'cancelled', label: 'បានបោះបង់' },
+                    ].map((st) => {
+                      const count =
+                        st.id === 'all'
+                          ? orders.length
+                          : orders.filter((o) => o.paymentStatus === st.id).length;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setOrderStatusFilter(st.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 ${
+                            orderStatusFilter === st.id
+                              ? 'bg-rose-600 text-white shadow-2xs'
+                              : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-100'
+                          }`}
+                        >
+                          <span>{st.label}</span>
+                          {count > 0 && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 rounded-full ${
+                                orderStatusFilter === st.id
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-neutral-100 text-neutral-600'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1118,6 +1207,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                     <p className="text-xs text-neutral-400 mt-0.5">
                       រាល់ពេលអតិថិជនកុម្ម៉ង់លើវេបសាយ ព័ត៌មាននឹងបង្ហាញនៅត្រង់នេះ និងផ្ញើទៅ Telegram Bot ភ្លាមៗ។
                     </p>
+                  </div>
+                ) : orders.filter((o) => orderStatusFilter === 'all' || o.paymentStatus === orderStatusFilter).length === 0 ? (
+                  <div className="py-14 text-center bg-white rounded-2xl border border-neutral-200">
+                    <Package className="w-10 h-10 text-neutral-300 mx-auto mb-2" />
+                    <p className="font-bold text-neutral-800 text-sm">មិនមានការបញ្ជាទិញក្នុងស្ថានភាពនេះទេ</p>
+                    <button
+                      type="button"
+                      onClick={() => setOrderStatusFilter('all')}
+                      className="mt-3 px-4 py-1.5 bg-neutral-900 text-white text-xs font-semibold rounded-lg"
+                    >
+                      មើលការបញ្ជាទិញទាំងអស់
+                    </button>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1154,7 +1255,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                               >
                                 <option value="pending">⏳ រង់ចាំពិនិត្យ Slip</option>
                                 <option value="verified">✅ បានផ្ទៀងផ្ទាត់ (បានកក់/បង់រួច)</option>
-                                <option value="china_transit">✈️ កំពុង Pre-order ពីចិន</option>
+                                <option value="china_transit">✈️ កំពុងដឹកពីចិន</option>
                                 <option value="arrived_phnom_penh">📦 មកដល់ភ្នំពេញ</option>
                                 <option value="delivered">🎉 បានដឹកជូនអតិថិជន</option>
                                 <option value="cancelled">❌ បានបោះបង់</option>

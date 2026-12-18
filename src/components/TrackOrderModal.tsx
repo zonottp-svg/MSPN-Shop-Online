@@ -18,6 +18,11 @@ import {
 } from 'lucide-react';
 import { Order } from '../types/store';
 import { STORE_INFO, formatUsd, formatKhr } from '../data/products';
+import {
+  trackOrdersFromFirestore,
+  subscribeOrderTrackingInFirestore,
+  mergeTrackedOrders,
+} from '../lib/storeFirestore';
 
 interface TrackOrderModalProps {
   isOpen: boolean;
@@ -38,11 +43,24 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (initialQuery) {
+    if (isOpen && initialQuery) {
       setQuery(initialQuery);
       performTrack(initialQuery);
     }
   }, [initialQuery, isOpen]);
+
+  const trackedOrderIdsKey = orders.map((o) => o.id).join(',');
+
+  useEffect(() => {
+    if (!isOpen || !trackedOrderIdsKey) return;
+    const ids = trackedOrderIdsKey.split(',').filter(Boolean);
+    const unsub = subscribeOrderTrackingInFirestore(ids, (updatesById) => {
+      const liveList = Object.values(updatesById);
+      if (liveList.length === 0) return;
+      setOrders((prev) => mergeTrackedOrders(prev, liveList));
+    });
+    return () => unsub();
+  }, [isOpen, trackedOrderIdsKey]);
 
   const performTrack = async (searchTarget: string) => {
     const q = searchTarget.trim();
@@ -56,14 +74,25 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
     setHasSearched(true);
 
     try {
-      const res = await fetch(`/api/orders/track?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
+      const [apiResult, fsResult] = await Promise.allSettled([
+        fetch(`/api/orders/track?q=${encodeURIComponent(q)}`, { cache: 'no-store' }).then(
+          async (res) => {
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'មិនអាចស្វែងរកបានទេ');
+            return Array.isArray(data.orders) ? (data.orders as Order[]) : [];
+          }
+        ),
+        trackOrdersFromFirestore(q),
+      ]);
 
-      if (!res.ok) {
-        throw new Error(data.error || 'មិនអាចស្វែងរកបានទេ');
+      const apiOrders = apiResult.status === 'fulfilled' ? apiResult.value : [];
+      const fsOrders = fsResult.status === 'fulfilled' ? fsResult.value : [];
+
+      if (apiResult.status === 'rejected' && fsResult.status === 'rejected') {
+        throw new Error(apiResult.reason?.message || 'មានបញ្ហាបច្ចេកទេស សូមព្យាយាមម្តងទៀត');
       }
 
-      setOrders(data.orders || []);
+      setOrders(mergeTrackedOrders(apiOrders, fsOrders));
     } catch (err: any) {
       setErrorMsg(err.message || 'មានបញ្ហាបច្ចេកទេស សូមព្យាយាមម្តងទៀត');
       setOrders([]);
@@ -251,8 +280,12 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                             ? 'bg-red-100 text-red-800'
                             : order.paymentStatus === 'delivered'
                             ? 'bg-emerald-100 text-emerald-800'
+                            : order.paymentStatus === 'arrived_phnom_penh'
+                            ? 'bg-indigo-100 text-indigo-800'
                             : order.paymentStatus === 'china_transit'
                             ? 'bg-sky-100 text-sky-800'
+                            : order.paymentStatus === 'verified'
+                            ? 'bg-teal-100 text-teal-800'
                             : 'bg-amber-100 text-amber-800'
                         }`}
                       >
@@ -388,9 +421,23 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
 
                         <div>
                           <p className="font-semibold text-neutral-800 mb-1.5">ព័ត៌មានអ្នកទទួល៖</p>
-                          <p className="text-neutral-700 font-bold">{order.customerName}</p>
-                          <p className="text-neutral-500 text-[11px]">ទូរសព្ទ៖ {order.customerPhone}</p>
-                          <p className="text-neutral-500 text-[11px]">ទីតាំង៖ {order.customerAddress}</p>
+                          {order.customerName || order.customerPhone || order.customerAddress ? (
+                            <>
+                              {order.customerName && (
+                                <p className="text-neutral-700 font-bold">{order.customerName}</p>
+                              )}
+                              {order.customerPhone && (
+                                <p className="text-neutral-500 text-[11px]">ទូរសព្ទ៖ {order.customerPhone}</p>
+                              )}
+                              {order.customerAddress && (
+                                <p className="text-neutral-500 text-[11px]">ទីតាំង៖ {order.customerAddress}</p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-neutral-500 text-[11px] leading-relaxed">
+                              🔒 ព័ត៌មានផ្ទាល់ខ្លួនត្រូវបានការពារជាឯកជន។ ទាក់ទង Telegram @{STORE_INFO.telegramHandle} ប្រសិនបើត្រូវការផ្ទៀងផ្ទាត់ទីតាំង។
+                            </p>
+                          )}
                         </div>
                       </div>
 

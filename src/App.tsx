@@ -17,7 +17,12 @@ import { ProcessGuide } from './components/ProcessGuide';
 import { Footer } from './components/Footer';
 import { FloatingActions } from './components/FloatingActions';
 import { LegalInfoModal, LegalPageKey } from './components/LegalInfoModal';
-import { subscribeStoreProducts, subscribeStorePublicSettings } from './lib/storeFirestore';
+import {
+  subscribeStoreProducts,
+  subscribeStorePublicSettings,
+  trackOrdersFromFirestore,
+  mergeTrackedOrders,
+} from './lib/storeFirestore';
 
 export default function App() {
   // Products and Settings from Backend
@@ -108,12 +113,17 @@ export default function App() {
       const updated = await Promise.all(
         recentOrders.map(async (ord) => {
           try {
-            const res = await fetch(`/api/orders/track?q=${encodeURIComponent(ord.id)}`);
-            if (res.ok) {
-              const data = await res.json();
-              if (data.orders && data.orders.length > 0) {
-                return data.orders[0] as Order;
-              }
+            const [apiRes, fsOrders] = await Promise.allSettled([
+              fetch(`/api/orders/track?q=${encodeURIComponent(ord.id)}`, { cache: 'no-store' }).then(
+                async (r) => (r.ok ? ((await r.json()).orders as Order[]) || [] : [])
+              ),
+              trackOrdersFromFirestore(ord.id),
+            ]);
+            const apiList = apiRes.status === 'fulfilled' ? apiRes.value : [];
+            const fsList = fsOrders.status === 'fulfilled' ? fsOrders.value : [];
+            const merged = mergeTrackedOrders([ord, ...apiList], fsList);
+            if (merged.length > 0) {
+              return merged.find((m) => m.id === ord.id) || merged[0];
             }
           } catch {
             // retain existing order if offline

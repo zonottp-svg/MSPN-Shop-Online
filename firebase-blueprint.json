@@ -225,6 +225,60 @@
         "updatedAt"
       ]
     },
+    "OrderTrackingPublic": {
+      "title": "OrderTrackingPublic",
+      "description": "Public non-PII shipment status and tracking snapshot for customer order lookup by exact order ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paymentMethod": { "type": "string", "enum": ["aba_khqr", "deposit_aba"] },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["pending", "verified", "china_transit", "arrived_phnom_penh", "delivered", "cancelled"]
+        },
+        "itemsSummary": { "type": "array", "description": "Sanitized item summaries without customer PII" },
+        "totalUsd": { "type": "number" },
+        "totalKhr": { "type": "number" },
+        "carrierName": { "type": "string", "maxLength": 120 },
+        "trackingNumber": { "type": "string", "maxLength": 120 },
+        "estimatedArrival": { "type": "string", "maxLength": 120 },
+        "trackingNote": { "type": "string", "maxLength": 500 },
+        "orderDate": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "paymentMethod",
+        "paymentStatus",
+        "itemsSummary",
+        "totalUsd",
+        "totalKhr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhoneTrackingIndex": {
+      "title": "PhoneTrackingIndex",
+      "description": "Hashed phone lookup index mapping SHA-256 phone hashes to order IDs without exposing raw phone numbers.",
+      "type": "object",
+      "properties": {
+        "phoneHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "orderIds": { "type": "array", "description": "Bounded list of order IDs associated with this phone hash" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phoneHash", "orderIds", "updatedAt"]
+    },
     "AdminUser": {
       "title": "AdminUser",
       "description": "Authorized store administrator entry.",
@@ -253,6 +307,14 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer orders with PII protected so only admins or the authenticated customer owner can read/list."
+    },
+    "/orderTracking/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderTrackingPublic" },
+      "description": "Public PII-free tracking snapshot readable only by exact document get (list disabled)."
+    },
+    "/phoneTracking/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneTrackingIndex" },
+      "description": "Public hashed-phone to orderIds index readable only by exact SHA-256 hash get (list disabled)."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

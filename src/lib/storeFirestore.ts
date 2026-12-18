@@ -428,19 +428,86 @@ export async function saveAdminSettingsInFirestore(settings: StoreSettings): Pro
   }
 }
 
-export async function saveOrderInFirestore(order: Order, customerUid?: string | null): Promise<void> {
+export function normalizePhoneDigits(raw: string): string[] {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 6) return [];
+  const variants = new Set<string>([digits]);
+  if (digits.startsWith('855') && digits.length >= 10) {
+    variants.add(`0${digits.slice(3)}`);
+  } else if (digits.length >= 8 && !digits.startsWith('0')) {
+    variants.add(`0${digits}`);
+  }
+  return Array.from(variants);
+}
+
+export async function hashPhoneForTracking(rawPhone: string): Promise<string | null> {
+  const variants = normalizePhoneDigits(rawPhone);
+  const canonical = variants[1] || variants[0];
+  if (!canonical || typeof crypto === 'undefined' || !crypto.subtle) return null;
+  const bytes = new TextEncoder().encode(canonical);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashAllPhoneVariants(rawPhone: string): Promise<string[]> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return [];
+  const variants = normalizePhoneDigits(rawPhone);
+  const hashes = await Promise.all(
+    variants.map(async (digits) => {
+      const bytes = new TextEncoder().encode(digits);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    })
+  );
+  return Array.from(new Set(hashes));
+}
+
+function buildOrderPayloadForFirestore(order: Order, customerUid?: string | null) {
   const safeId = sanitizeId(order.id);
+  const validStatuses: Order['paymentStatus'][] = [
+    'pending',
+    'verified',
+    'china_transit',
+    'arrived_phnom_penh',
+    'delivered',
+    'cancelled',
+  ];
+  const normalizedPhone = String(order.customerPhone || '000000').trim().slice(0, 40);
+  const safePhone = normalizedPhone.length >= 6 ? normalizedPhone : `${normalizedPhone}000000`.slice(0, 6);
+  const safeItems =
+    Array.isArray(order.items) && order.items.length > 0
+      ? order.items.slice(0, 50)
+      : [
+          {
+            productId: 'preorder',
+            productCode: safeId,
+            productNameKh: 'ទំនិញ Pre-Order',
+            selectedSize: 'Standard',
+            selectedColor: '',
+            quantity: 1,
+            unitPriceUsd: Number(order.totalUsd) || 0,
+            totalPriceUsd: Number(order.totalUsd) || 0,
+          },
+        ];
+
   const payload: Record<string, any> = {
     id: safeId,
-    customerName: String(order.customerName || '').slice(0, 120),
-    customerPhone: String(order.customerPhone || '').slice(0, 40),
-    customerAddress: String(order.customerAddress || 'មិនបានបញ្ជាក់').slice(0, 400),
-    items: Array.isArray(order.items) ? order.items.slice(0, 50) : [],
-    totalUsd: Number(order.totalUsd) || 0,
-    totalKhr: Number(order.totalKhr) || 0,
+    customerName: String(order.customerName || 'អតិថិជន').trim().slice(0, 120) || 'អតិថិជន',
+    customerPhone: safePhone,
+    customerAddress: String(order.customerAddress || 'មិនបានបញ្ជាក់').trim().slice(0, 400) || 'មិនបានបញ្ជាក់',
+    items: safeItems,
+    totalUsd: Number.isFinite(Number(order.totalUsd)) ? Math.max(0, Number(order.totalUsd)) : 0,
+    totalKhr: Number.isFinite(Number(order.totalKhr)) ? Math.max(0, Number(order.totalKhr)) : 0,
     paymentMethod: order.paymentMethod === 'deposit_aba' ? 'deposit_aba' : 'aba_khqr',
-    paymentStatus: order.paymentStatus === 'verified' ? 'verified' : 'pending',
-    telegramNotificationStatus: order.telegramNotificationStatus || 'not_configured',
+    paymentStatus: validStatuses.includes(order.paymentStatus) ? order.paymentStatus : 'pending',
+    telegramNotificationStatus:
+      order.telegramNotificationStatus === 'sent' || order.telegramNotificationStatus === 'failed'
+        ? order.telegramNotificationStatus
+        : 'not_configured',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -450,6 +517,195 @@ export async function saveOrderInFirestore(order: Order, customerUid?: string | 
   if (order.customerNote) payload.customerNote = String(order.customerNote).slice(0, 500);
   if (order.paymentSlipUrl) payload.paymentSlipUrl = String(order.paymentSlipUrl).slice(0, 650000);
   if (order.telegramError) payload.telegramError = String(order.telegramError).slice(0, 300);
+  if (order.trackingNumber) payload.trackingNumber = String(order.trackingNumber).slice(0, 120);
+  if (order.carrierName) payload.carrierName = String(order.carrierName).slice(0, 120);
+  if (order.estimatedArrival) payload.estimatedArrival = String(order.estimatedArrival).slice(0, 120);
+  if (order.trackingNote) payload.trackingNote = String(order.trackingNote).slice(0, 500);
+
+  return { safeId, payload };
+}
+
+function buildOrderTrackingPublicFields(order: Order) {
+  const safeId = sanitizeId(order.id);
+  const validStatuses: Order['paymentStatus'][] = [
+    'pending',
+    'verified',
+    'china_transit',
+    'arrived_phnom_penh',
+    'delivered',
+    'cancelled',
+  ];
+  const rawItems = Array.isArray(order.items) && order.items.length > 0 ? order.items.slice(0, 50) : [];
+  const itemsSummary =
+    rawItems.length > 0
+      ? rawItems.map((it) => ({
+          productNameKh: String(it.productNameKh || 'ទំនិញ Pre-Order').slice(0, 200),
+          selectedSize: String(it.selectedSize || 'Standard').slice(0, 64),
+          selectedColor: String(it.selectedColor || '').slice(0, 64),
+          quantity: Number.isFinite(Number(it.quantity)) ? Math.max(1, Number(it.quantity)) : 1,
+          totalPriceUsd: Number.isFinite(Number(it.totalPriceUsd)) ? Math.max(0, Number(it.totalPriceUsd)) : 0,
+        }))
+      : [
+          {
+            productNameKh: 'ទំនិញ Pre-Order',
+            selectedSize: 'Standard',
+            selectedColor: '',
+            quantity: 1,
+            totalPriceUsd: Number(order.totalUsd) || 0,
+          },
+        ];
+
+  const fields: Record<string, any> = {
+    id: safeId,
+    paymentMethod: order.paymentMethod === 'deposit_aba' ? 'deposit_aba' : 'aba_khqr',
+    paymentStatus: validStatuses.includes(order.paymentStatus) ? order.paymentStatus : 'pending',
+    itemsSummary,
+    totalUsd: Number.isFinite(Number(order.totalUsd)) ? Math.max(0, Number(order.totalUsd)) : 0,
+    totalKhr: Number.isFinite(Number(order.totalKhr)) ? Math.max(0, Number(order.totalKhr)) : 0,
+  };
+
+  if (order.carrierName) fields.carrierName = String(order.carrierName).slice(0, 120);
+  if (order.trackingNumber) fields.trackingNumber = String(order.trackingNumber).slice(0, 120);
+  if (order.estimatedArrival) fields.estimatedArrival = String(order.estimatedArrival).slice(0, 120);
+  if (order.trackingNote) fields.trackingNote = String(order.trackingNote).slice(0, 500);
+  if (order.createdAt) fields.orderDate = String(order.createdAt).slice(0, 64);
+
+  return { safeId, fields };
+}
+
+function docToTrackingOrder(id: string, raw: Record<string, any>): Order {
+  const createdAtIso =
+    typeof raw.orderDate === 'string' && raw.orderDate
+      ? raw.orderDate
+      : raw.createdAt && typeof raw.createdAt.toDate === 'function'
+      ? raw.createdAt.toDate().toISOString()
+      : String(raw.createdAt || new Date().toISOString());
+
+  const updatedAtIso =
+    raw.updatedAt && typeof raw.updatedAt.toDate === 'function'
+      ? raw.updatedAt.toDate().toISOString()
+      : typeof raw.updatedAt === 'string'
+      ? raw.updatedAt
+      : undefined;
+
+  const items = Array.isArray(raw.itemsSummary)
+    ? raw.itemsSummary.map((it: any, idx: number) => ({
+        productId: String(it.productId || `item-${idx}`),
+        productCode: String(it.productCode || ''),
+        productNameKh: String(it.productNameKh || 'ទំនិញ Pre-Order'),
+        selectedSize: String(it.selectedSize || ''),
+        selectedColor: String(it.selectedColor || ''),
+        quantity: Number(it.quantity) || 1,
+        unitPriceUsd:
+          Number(it.quantity) > 0 ? Number(it.totalPriceUsd || 0) / Number(it.quantity) : Number(it.totalPriceUsd || 0),
+        totalPriceUsd: Number(it.totalPriceUsd) || 0,
+      }))
+    : [];
+
+  return {
+    id,
+    createdAt: createdAtIso,
+    updatedAt: updatedAtIso,
+    customerName: '',
+    customerPhone: '',
+    customerAddress: '',
+    items,
+    totalUsd: Number(raw.totalUsd) || 0,
+    totalKhr: Number(raw.totalKhr) || 0,
+    paymentMethod: raw.paymentMethod === 'deposit_aba' ? 'deposit_aba' : 'aba_khqr',
+    paymentStatus: raw.paymentStatus || 'pending',
+    telegramNotificationStatus: 'sent',
+    carrierName: raw.carrierName || '',
+    trackingNumber: raw.trackingNumber || '',
+    estimatedArrival: raw.estimatedArrival || '',
+    trackingNote: raw.trackingNote || '',
+  };
+}
+
+export async function syncOrderTrackingToFirestore(order: Order): Promise<void> {
+  const { safeId, fields } = buildOrderTrackingPublicFields(order);
+  const trackingRef = doc(db, 'orderTracking', safeId);
+
+  try {
+    const existingSnap = await getDoc(trackingRef);
+    if (!existingSnap.exists()) {
+      await setDoc(trackingRef, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const { id: _id, ...updatable } = fields;
+      await updateDoc(trackingRef, {
+        ...updatable,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `orderTracking/${safeId}`);
+  }
+
+  const phoneHash = await hashPhoneForTracking(order.customerPhone);
+  if (phoneHash) {
+    const phoneRef = doc(db, 'phoneTracking', phoneHash);
+    try {
+      const phoneSnap = await getDoc(phoneRef);
+      if (!phoneSnap.exists()) {
+        await setDoc(phoneRef, {
+          phoneHash,
+          orderIds: [safeId],
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const currentIds = Array.isArray(phoneSnap.data()?.orderIds)
+          ? (phoneSnap.data()?.orderIds as string[])
+          : [];
+        if (!currentIds.includes(safeId)) {
+          const nextIds = [safeId, ...currentIds].slice(0, 50);
+          await updateDoc(phoneRef, {
+            orderIds: nextIds,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `phoneTracking/${phoneHash}`);
+    }
+  }
+}
+
+export async function ensureOrdersSyncedToTracking(orders: Order[]): Promise<void> {
+  if (!Array.isArray(orders) || orders.length === 0) return;
+
+  await Promise.allSettled(
+    orders.slice(0, 30).map(async (order) => {
+      const safeId = sanitizeId(order.id);
+      const trackingSnap = await getDoc(doc(db, 'orderTracking', safeId));
+      const phoneHash = await hashPhoneForTracking(order.customerPhone);
+      const phoneSnap = phoneHash ? await getDoc(doc(db, 'phoneTracking', phoneHash)) : null;
+
+      const trackingNeedsSync =
+        !trackingSnap.exists() ||
+        trackingSnap.data()?.paymentStatus !== order.paymentStatus ||
+        (order.carrierName || '') !== (trackingSnap.data()?.carrierName || '') ||
+        (order.trackingNumber || '') !== (trackingSnap.data()?.trackingNumber || '') ||
+        (order.estimatedArrival || '') !== (trackingSnap.data()?.estimatedArrival || '') ||
+        (order.trackingNote || '') !== (trackingSnap.data()?.trackingNote || '');
+
+      const currentOrderIds = phoneSnap?.exists()
+        ? (phoneSnap.data()?.orderIds as string[]) || []
+        : [];
+      const phoneNeedsSync = Boolean(phoneHash && (!phoneSnap?.exists() || !currentOrderIds.includes(safeId)));
+
+      if (trackingNeedsSync || phoneNeedsSync) {
+        await syncOrderTrackingToFirestore(order);
+      }
+    })
+  );
+}
+
+export async function saveOrderInFirestore(order: Order, customerUid?: string | null): Promise<void> {
+  const { safeId, payload } = buildOrderPayloadForFirestore(order, customerUid);
 
   try {
     await setDoc(doc(db, 'orders', safeId), payload);
@@ -500,9 +756,12 @@ export async function updateOrderInFirestore(
       Order,
       'paymentStatus' | 'trackingNumber' | 'carrierName' | 'estimatedArrival' | 'trackingNote'
     >
-  >
+  >,
+  orderSnapshot?: Order
 ): Promise<void> {
   const safeId = sanitizeId(orderId);
+  const orderRef = doc(db, 'orders', safeId);
+
   const payload: Record<string, any> = {
     updatedAt: serverTimestamp(),
   };
@@ -512,20 +771,212 @@ export async function updateOrderInFirestore(
   if (updates.estimatedArrival !== undefined) payload.estimatedArrival = String(updates.estimatedArrival).slice(0, 120);
   if (updates.trackingNote !== undefined) payload.trackingNote = String(updates.trackingNote).slice(0, 500);
 
+  let latestOrder: Order | null = orderSnapshot ? { ...orderSnapshot, ...updates, id: safeId } : null;
+
   try {
-    await updateDoc(doc(db, 'orders', safeId), payload);
+    const existingSnap = await getDoc(orderRef);
+    if (existingSnap.exists()) {
+      await updateDoc(orderRef, payload);
+      const raw = existingSnap.data();
+      latestOrder = {
+        ...(raw as Order),
+        ...updates,
+        id: safeId,
+        createdAt:
+          raw.createdAt && typeof raw.createdAt.toDate === 'function'
+            ? raw.createdAt.toDate().toISOString()
+            : String(orderSnapshot?.createdAt || raw.createdAt || new Date().toISOString()),
+      };
+    } else if (orderSnapshot) {
+      const merged: Order = { ...orderSnapshot, ...updates, id: safeId };
+      const { payload: fullPayload } = buildOrderPayloadForFirestore(merged);
+      await setDoc(orderRef, fullPayload);
+      latestOrder = merged;
+    } else {
+      await updateDoc(orderRef, payload);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `orders/${safeId}`);
   }
+
+  if (latestOrder) {
+    await syncOrderTrackingToFirestore(latestOrder);
+  }
 }
 
-export async function deleteOrderFromFirestore(orderId: string): Promise<void> {
+export async function deleteOrderFromFirestore(orderId: string, customerPhone?: string): Promise<void> {
   const safeId = sanitizeId(orderId);
   try {
-    await deleteDoc(doc(db, 'orders', safeId));
+    const orderSnap = await getDoc(doc(db, 'orders', safeId));
+    const resolvedPhone =
+      customerPhone || (orderSnap.exists() ? String(orderSnap.data()?.customerPhone || '') : '');
+
+    if (orderSnap.exists()) {
+      await deleteDoc(doc(db, 'orders', safeId));
+    }
+
+    const trackingSnap = await getDoc(doc(db, 'orderTracking', safeId));
+    if (trackingSnap.exists()) {
+      await deleteDoc(doc(db, 'orderTracking', safeId));
+    }
+
+    if (resolvedPhone) {
+      const phoneHash = await hashPhoneForTracking(resolvedPhone);
+      if (phoneHash) {
+        const phoneRef = doc(db, 'phoneTracking', phoneHash);
+        const phoneSnap = await getDoc(phoneRef);
+        if (phoneSnap.exists()) {
+          const remaining = ((phoneSnap.data()?.orderIds as string[]) || []).filter((id) => id !== safeId);
+          if (remaining.length === 0) {
+            await deleteDoc(phoneRef);
+          } else {
+            await updateDoc(phoneRef, {
+              orderIds: remaining,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `orders/${safeId}`);
   }
+}
+
+function buildOrderIdCandidates(rawQuery: string): string[] {
+  const trimmed = String(rawQuery || '').trim().replace(/^#/, '').toUpperCase();
+  if (!trimmed) return [];
+  const candidates = new Set<string>();
+  const cleaned = trimmed.replace(/[^A-Z0-9_-]/g, '');
+  if (cleaned) candidates.add(cleaned);
+  const compact = cleaned.replace(/-/g, '');
+  if (/^\d{4,10}$/.test(compact)) {
+    candidates.add(`MSPN-${compact}`);
+  } else if (compact.startsWith('MSPN') && compact.length > 4) {
+    candidates.add(`MSPN-${compact.slice(4)}`);
+  }
+  return Array.from(candidates).filter((c) => /^[a-zA-Z0-9_-]{1,128}$/.test(c));
+}
+
+export async function trackOrdersFromFirestore(rawQuery: string): Promise<Order[]> {
+  const q = String(rawQuery || '').trim();
+  if (!q) return [];
+
+  const candidateOrderIds = new Set<string>(buildOrderIdCandidates(q));
+
+  try {
+    const phoneHashes = await hashAllPhoneVariants(q);
+    if (phoneHashes.length > 0) {
+      const phoneSnaps = await Promise.all(
+        phoneHashes.map((h) => getDoc(doc(db, 'phoneTracking', h)).catch(() => null))
+      );
+      phoneSnaps.forEach((snap) => {
+        if (snap && snap.exists()) {
+          const ids = snap.data()?.orderIds;
+          if (Array.isArray(ids)) {
+            ids.forEach((id) => {
+              if (typeof id === 'string' && id.trim()) {
+                candidateOrderIds.add(id.trim());
+              }
+            });
+          }
+        }
+      });
+    }
+
+    if (candidateOrderIds.size === 0) return [];
+
+    const trackingSnaps = await Promise.all(
+      Array.from(candidateOrderIds)
+        .slice(0, 20)
+        .map((id) => getDoc(doc(db, 'orderTracking', id)).catch(() => null))
+    );
+
+    const results: Order[] = [];
+    trackingSnaps.forEach((snap) => {
+      if (snap && snap.exists()) {
+        results.push(docToTrackingOrder(snap.id, snap.data()));
+      }
+    });
+
+    return results.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch (err) {
+    console.warn('Firestore public order tracking lookup warning:', err);
+    return [];
+  }
+}
+
+export function subscribeOrderTrackingInFirestore(
+  orderIds: string[],
+  onUpdate: (updatesById: Record<string, Order>) => void
+): () => void {
+  const uniqueIds = Array.from(new Set(orderIds.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id)))).slice(
+    0,
+    10
+  );
+  if (uniqueIds.length === 0) return () => {};
+
+  const latestById: Record<string, Order> = {};
+  const unsubs = uniqueIds.map((id) =>
+    onSnapshot(
+      doc(db, 'orderTracking', id),
+      (snap) => {
+        if (snap.exists()) {
+          latestById[id] = docToTrackingOrder(snap.id, snap.data());
+          onUpdate({ ...latestById });
+        }
+      },
+      () => {
+        // Ignore single-doc permission/offline warning cleanly
+      }
+    )
+  );
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+export function mergeTrackedOrders(apiOrders: Order[], firestoreOrders: Order[]): Order[] {
+  const byId = new Map<string, Order>();
+
+  apiOrders.forEach((ord) => {
+    byId.set(ord.id, ord);
+  });
+
+  firestoreOrders.forEach((fsOrd) => {
+    const existing = byId.get(fsOrd.id);
+    if (!existing) {
+      byId.set(fsOrd.id, fsOrd);
+      return;
+    }
+
+    const fsTime = fsOrd.updatedAt ? new Date(fsOrd.updatedAt).getTime() : 0;
+    const apiTime = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+    const preferFs = fsTime >= apiTime;
+
+    byId.set(fsOrd.id, {
+      ...existing,
+      paymentStatus: preferFs ? fsOrd.paymentStatus : existing.paymentStatus,
+      carrierName: preferFs ? fsOrd.carrierName || existing.carrierName : existing.carrierName || fsOrd.carrierName,
+      trackingNumber: preferFs
+        ? fsOrd.trackingNumber || existing.trackingNumber
+        : existing.trackingNumber || fsOrd.trackingNumber,
+      estimatedArrival: preferFs
+        ? fsOrd.estimatedArrival || existing.estimatedArrival
+        : existing.estimatedArrival || fsOrd.estimatedArrival,
+      trackingNote: preferFs
+        ? fsOrd.trackingNote || existing.trackingNote
+        : existing.trackingNote || fsOrd.trackingNote,
+      updatedAt: preferFs ? fsOrd.updatedAt || existing.updatedAt : existing.updatedAt || fsOrd.updatedAt,
+    });
+  });
+
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
 }
 
 export async function fetchCustomerOrdersFromFirestore(uid: string): Promise<Order[]> {

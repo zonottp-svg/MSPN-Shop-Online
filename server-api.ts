@@ -447,17 +447,29 @@ app.post('/api/admin/orders', (req, res) => {
 
 // 11. Admin Update Order Status
 app.patch('/api/admin/orders/:id/status', (req, res) => {
-  const { pin, status } = req.body || {};
+  const { pin, status, orderSnapshot } = req.body || {};
   if (pin !== db.settings.adminPin) {
     return res.status(401).json({ error: 'Invalid PIN' });
   }
 
   const order = db.orders.find((o) => o.id === req.params.id);
   if (!order) {
+    if (orderSnapshot && typeof orderSnapshot === 'object') {
+      const createdOrder: Order = {
+        ...orderSnapshot,
+        id: req.params.id,
+        paymentStatus: status,
+        updatedAt: new Date().toISOString(),
+      };
+      db.orders.unshift(createdOrder);
+      saveDb(db);
+      return res.json({ success: true, order: createdOrder });
+    }
     return res.status(404).json({ error: 'Order not found' });
   }
 
   order.paymentStatus = status;
+  order.updatedAt = new Date().toISOString();
   saveDb(db);
   res.json({ success: true, order });
 });
@@ -469,12 +481,20 @@ app.get('/api/orders/track', (req, res) => {
     return res.status(400).json({ error: 'សូមបញ្ចូលលេខទូរសព្ទ ឬលេខកូដបញ្ជាទិញ' });
   }
 
-  const cleanQuery = query.toLowerCase().replace(/[\s\-\(\)]/g, '');
+  const rawClean = query.toLowerCase().replace(/^#/, '').replace(/[\s\-\(\)+]/g, '');
+  const phoneNormalized =
+    rawClean.startsWith('855') && rawClean.length >= 10 ? `0${rawClean.slice(3)}` : rawClean;
 
   const matched = db.orders.filter((order) => {
     const cleanId = order.id.toLowerCase().replace(/[\s\-]/g, '');
-    const cleanPhone = (order.customerPhone || '').replace(/[\s\-\(\)]/g, '');
-    return cleanId.includes(cleanQuery) || cleanPhone.includes(cleanQuery);
+    const rawPhone = (order.customerPhone || '').replace(/[\s\-\(\)+]/g, '');
+    const normPhone =
+      rawPhone.startsWith('855') && rawPhone.length >= 10 ? `0${rawPhone.slice(3)}` : rawPhone;
+    return (
+      cleanId.includes(rawClean) ||
+      (rawPhone.length >= 6 &&
+        (rawPhone.includes(rawClean) || normPhone.includes(phoneNormalized)))
+    );
   });
 
   // Strip internal/sensitive fields for public response
@@ -502,25 +522,42 @@ app.get('/api/orders/track', (req, res) => {
 
 // 13. Admin Update Tracking Details
 app.patch('/api/admin/orders/:id/tracking', (req, res) => {
-  const { pin, trackingNumber, carrierName, estimatedArrival, trackingNote, paymentStatus } = req.body || {};
+  const {
+    pin,
+    trackingNumber,
+    carrierName,
+    estimatedArrival,
+    trackingNote,
+    paymentStatus,
+    orderSnapshot,
+  } = req.body || {};
   if (pin !== db.settings.adminPin) {
     return res.status(401).json({ error: 'Invalid PIN' });
   }
 
-  const order = db.orders.find((o) => o.id === req.params.id);
-  if (!order) {
-    return res.status(404).json({ error: 'Order not found' });
+  let targetOrder = db.orders.find((o) => o.id === req.params.id);
+  if (!targetOrder) {
+    if (orderSnapshot && typeof orderSnapshot === 'object') {
+      const createdOrder: Order = {
+        ...orderSnapshot,
+        id: req.params.id,
+      };
+      db.orders.unshift(createdOrder);
+      targetOrder = createdOrder;
+    } else {
+      return res.status(404).json({ error: 'Order not found' });
+    }
   }
 
-  if (trackingNumber !== undefined) order.trackingNumber = trackingNumber;
-  if (carrierName !== undefined) order.carrierName = carrierName;
-  if (estimatedArrival !== undefined) order.estimatedArrival = estimatedArrival;
-  if (trackingNote !== undefined) order.trackingNote = trackingNote;
-  if (paymentStatus) order.paymentStatus = paymentStatus;
-  order.updatedAt = new Date().toISOString();
+  if (trackingNumber !== undefined) targetOrder.trackingNumber = trackingNumber;
+  if (carrierName !== undefined) targetOrder.carrierName = carrierName;
+  if (estimatedArrival !== undefined) targetOrder.estimatedArrival = estimatedArrival;
+  if (trackingNote !== undefined) targetOrder.trackingNote = trackingNote;
+  if (paymentStatus) targetOrder.paymentStatus = paymentStatus;
+  targetOrder.updatedAt = new Date().toISOString();
 
   saveDb(db);
-  res.json({ success: true, order });
+  res.json({ success: true, order: targetOrder });
 });
 
 // 14. Admin Delete Order
