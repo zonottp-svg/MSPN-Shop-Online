@@ -10,7 +10,15 @@ import {
   ChevronRight,
   ShieldCheck,
 } from 'lucide-react';
-import { Product, ProductColor, formatUsd, formatKhr, STORE_INFO } from '../data/products';
+import {
+  Product,
+  ProductColor,
+  formatUsd,
+  formatKhr,
+  STORE_INFO,
+  getVariantPriceUsd,
+  isProductSampleImage,
+} from '../data/products';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -58,7 +66,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   if (!isOpen || !product) return null;
 
   const currentIdx = Math.max(0, galleryImages.indexOf(activeImage));
-  const totalPriceUsd = product.priceUsd * quantity;
+  const activeUnitPriceUsd = getVariantPriceUsd(product, selectedSize, selectedColor);
+  const totalPriceUsd = activeUnitPriceUsd * quantity;
+  const showSampleBadge = isProductSampleImage(product, activeImage);
+  const displayWaitDays = product.waitDays || STORE_INFO.waitDays;
 
   const handleSelectColor = (color: ProductColor, idx: number) => {
     setSelectedColor(color);
@@ -92,7 +103,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       `• ពណ៌៖ ${selectedColor.name}\n` +
       `• ចំនួន៖ ${quantity}\n` +
       `• តម្លៃសរុប៖ ${formatUsd(totalPriceUsd)} (${formatKhr(totalPriceUsd)})\n` +
-      (product.sourceUrl ? `• លីងទំនិញ៖ ${product.sourceUrl}\n` : '') +
       `-------------------------\n` +
       `ខ្ញុំចង់កក់ប្រាក់ និងទូទាត់តាម ABA Bank (${STORE_INFO.ownerName})។ សូមផ្ញើលេខគណនី ឬ QR Code មកកាន់ខ្ញុំ!`
   )}`;
@@ -136,7 +146,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
 
             {/* Sample Image Label (រូបគំរូ) */}
-            {(activeImage || product.image || '').startsWith('/assets/images/') && (
+            {showSampleBadge && (
               <span className="absolute bottom-3 left-3 bg-white/92 backdrop-blur-md text-[#111113] text-[11px] font-bold px-2.5 py-1 rounded-md border border-stone-200 shadow-xs pointer-events-none">
                 រូបគំរូ (រង់ចាំរូបភាពផលិតផលពិត)
               </span>
@@ -200,7 +210,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="hidden md:flex items-center justify-between px-4 py-3 bg-[#111113] text-stone-300 text-[11px]">
             <div className="flex items-center gap-2 text-[#E6D5B8] font-semibold">
               <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span>ដឹកជញ្ជូន {STORE_INFO.waitDays}</span>
+              <span>ដឹកជញ្ជូន {displayWaitDays}</span>
             </div>
             <div className="flex items-center gap-1.5 text-stone-400">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
@@ -212,13 +222,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         {/* Right Column: Info & Sticky Bottom Purchase Bar */}
         <div className="md:w-[52%] flex flex-col flex-1 overflow-hidden bg-white">
           <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-            {/* Category & Code */}
-            <div className="flex items-center gap-2 text-xs text-stone-500">
+            {/* Category, Code & Pre-Order Wait Days */}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
               <span className="font-semibold text-[#8C6A2E] uppercase tracking-wider">
                 {product.categoryKh}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-ui text-stone-400">{product.code}</span>
+              <span className="ml-auto inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>រង់ចាំ {displayWaitDays}</span>
+              </span>
             </div>
 
             {/* Title & Editorial Subtitle */}
@@ -234,16 +248,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             {/* Price */}
             <div className="flex items-baseline gap-2.5">
               <span className="text-2xl font-extrabold text-[#111113] tabular-nums font-ui">
-                {formatUsd(product.priceUsd)}
+                {formatUsd(activeUnitPriceUsd)}
               </span>
+              {activeUnitPriceUsd !== product.priceUsd && (
+                <span className="text-[11px] font-ui font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
+                  មូលដ្ឋាន {formatUsd(product.priceUsd)}
+                </span>
+              )}
               <span className="text-xs sm:text-sm text-stone-500 tabular-nums font-ui font-medium ml-auto">
-                ≈ {formatKhr(product.priceUsd)}
+                ≈ {formatKhr(activeUnitPriceUsd)}
               </span>
             </div>
 
             {/* Description */}
             <div className="pt-3 border-t border-stone-100">
-              <p className="text-xs sm:text-[13px] text-stone-600 leading-relaxed font-ui">
+              <p className="text-xs sm:text-[13px] text-stone-600 leading-relaxed font-ui whitespace-pre-line">
                 {product.descriptionKh}
               </p>
             </div>
@@ -258,6 +277,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   {product.colors.map((color, idx) => {
                     const isSelected = selectedColor.name === color.name;
+                    const colorDiff = typeof color.priceDiffUsd === 'number' ? color.priceDiffUsd : 0;
                     return (
                       <button
                         key={`${color.name}-${idx}`}
@@ -273,7 +293,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           className="w-4 h-4 rounded-full border border-black/15 shrink-0"
                           style={{ backgroundColor: color.hex }}
                         />
-                        <span className="font-ui text-[11px]">{color.name}</span>
+                        <span className="font-ui text-[11px]">
+                          {color.name}
+                          {colorDiff !== 0 ? ` (${colorDiff > 0 ? '+' : ''}$${colorDiff})` : ''}
+                        </span>
                       </button>
                     );
                   })}
@@ -288,21 +311,34 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <span className="text-stone-400 text-[11px]">ជ្រើសរើសទំហំសមស្រប</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {product.sizes.map((size) => (
-                  <button
-                    key={size}
-                    type="button"
-                    onClick={() => setSelectedSize(size)}
-                    className={`px-3 py-2 text-xs font-ui font-semibold rounded-xl border transition min-h-[38px] ${
-                      selectedSize === size
-                        ? 'bg-[#111113] text-white border-[#111113] shadow-xs'
-                        : 'bg-[#FAF9F6] text-stone-700 border-stone-200 hover:border-stone-400'
-                    }`}
-                  >
-                    {size}
-                  </button>
-                ))}
+                {product.sizes.map((size) => {
+                  const sizeDiff = product.sizePriceDiffs?.[size] || 0;
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => setSelectedSize(size)}
+                      className={`px-3 py-2 text-xs font-ui font-semibold rounded-xl border transition min-h-[38px] ${
+                        selectedSize === size
+                          ? 'bg-[#111113] text-white border-[#111113] shadow-xs'
+                          : 'bg-[#FAF9F6] text-stone-700 border-stone-200 hover:border-stone-400'
+                      }`}
+                    >
+                      {size}
+                      {sizeDiff !== 0 && (
+                        <span className="ml-1 text-[10px] opacity-80">
+                          ({sizeDiff > 0 ? '+' : ''}${sizeDiff})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
+              {product.sizeChartNoteKh && (
+                <p className="text-[11px] text-stone-500 bg-stone-50 border border-stone-200/80 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                  📏 {product.sizeChartNoteKh}
+                </p>
+              )}
             </div>
 
             {/* Quantity Stepper */}

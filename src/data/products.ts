@@ -2,6 +2,7 @@ export interface ProductColor {
   name: string;
   hex: string;
   image?: string;
+  priceDiffUsd?: number;
 }
 
 export interface Product {
@@ -15,13 +16,64 @@ export interface Product {
   originalPriceUsd?: number;
   image: string;
   images?: string[];
-  sourceUrl?: string;
   badge?: string;
   sizes: string[];
+  sizePriceDiffs?: Record<string, number>;
+  sizeChartNoteKh?: string;
+  waitDays?: string;
+  isSampleImage?: boolean;
+  status?: 'draft' | 'published';
   colors: ProductColor[];
   descriptionKh: string;
   rating: number;
   reviewCount: number;
+  // Owner-only private sourcing & pricing fields (never exposed to customers)
+  sourceUrl?: string;
+  taobaoItemId?: string;
+  referenceTitleZh?: string;
+  referenceShopName?: string;
+  taobaoScreenshotUrl?: string;
+  costCny?: number;
+  chinaShippingCny?: number;
+  weightKg?: number;
+  cnyRateUsed?: number;
+  shippingPerKgUsed?: number;
+  markupPercentUsed?: number;
+  roundingStepUsed?: 0.5 | 1;
+  calculatedCostUsd?: number;
+  calculatedIntlShippingUsd?: number;
+  suggestedPriceUsd?: number;
+  isTaobaoImport?: boolean;
+}
+
+export function getVariantPriceUsd(
+  product: Pick<Product, 'priceUsd' | 'sizePriceDiffs'>,
+  selectedSize?: string,
+  selectedColor?: Pick<ProductColor, 'priceDiffUsd'> | null
+): number {
+  const base = Number(product.priceUsd) || 0;
+  const sizeDiff =
+    selectedSize && product.sizePriceDiffs && typeof product.sizePriceDiffs[selectedSize] === 'number'
+      ? Number(product.sizePriceDiffs[selectedSize])
+      : 0;
+  const colorDiff =
+    selectedColor && typeof selectedColor.priceDiffUsd === 'number'
+      ? Number(selectedColor.priceDiffUsd)
+      : 0;
+  return Math.max(0, Math.round((base + sizeDiff + colorDiff) * 100) / 100);
+}
+
+export function isProductSampleImage(
+  product: Pick<Product, 'isSampleImage' | 'image'>,
+  activeImage?: string
+): boolean {
+  if (typeof product.isSampleImage === 'boolean') {
+    if (product.isSampleImage) return true;
+    const img = activeImage || product.image || '';
+    return img.startsWith('/assets/images/');
+  }
+  const img = activeImage || product.image || '';
+  return img.startsWith('/assets/images/');
 }
 
 export type DeliveryZone = 'phnom_penh' | 'province';

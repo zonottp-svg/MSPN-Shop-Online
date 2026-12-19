@@ -28,6 +28,8 @@ import {
   Image as ImageIcon,
   LogOut,
   ShieldCheck,
+  Calculator,
+  Globe,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
@@ -35,7 +37,7 @@ import { auth, googleProvider, ADMIN_EMAIL, db } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ensureCatalogSeededInFirestore,
-  subscribeStoreProducts,
+  subscribeAdminProducts,
   createProductInFirestore,
   updateProductInFirestore,
   deleteProductFromFirestore,
@@ -49,7 +51,9 @@ import {
   ensureOrdersSyncedToTracking,
 } from '../lib/storeFirestore';
 import { Order, StoreSettings } from '../types/store';
-import { Product, formatUsd, formatKhr } from '../data/products';
+import { Product, formatUsd, formatKhr, isProductSampleImage } from '../data/products';
+import { TaobaoImportModal } from './TaobaoImportModal';
+import { DEFAULT_TAOBAO_PRICING } from '../lib/taobaoImport';
 
 interface AdminPanelProps {
   isOpen: boolean;
@@ -96,18 +100,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
   const [isCustomCategoryMode, setIsCustomCategoryMode] = useState(false);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [productFormError, setProductFormError] = useState<string | null>(null);
+  const [productStatusFilter, setProductStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
 
-  // Taobao Auto-Import State
-  const [taobaoInput, setTaobaoInput] = useState('');
-  const [taobaoScreenshot, setTaobaoScreenshot] = useState('');
-  const [taobaoMarkupUsd, setTaobaoMarkupUsd] = useState<number>(5);
-  const [taobaoGalleryImages, setTaobaoGalleryImages] = useState<string[]>([]);
-  const [isImportingTaobao, setIsImportingTaobao] = useState(false);
-  const [taobaoImportStatus, setTaobaoImportStatus] = useState<{
-    type: 'success' | 'warning' | 'error';
-    text: string;
-    priceCny?: number;
-  } | null>(null);
+  // Manual Taobao Import Modal State
+  const [isTaobaoModalOpen, setIsTaobaoModalOpen] = useState(false);
+  const [taobaoEditingProduct, setTaobaoEditingProduct] = useState<Partial<Product> | null>(null);
 
   // Telegram test state
   const [isTestingBot, setIsTestingBot] = useState(false);
@@ -178,14 +175,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
       setAuthError('');
       setUnauthorizedHost(null);
 
-      // Subscribe immediately to Firestore live products & orders
+      // Subscribe immediately to Firestore Admin products (Drafts + Published + private Taobao costs) & orders
       unsubProducts?.();
-      unsubProducts = subscribeStoreProducts(
+      unsubProducts = subscribeAdminProducts(
         (liveProducts) => {
           if (!cancelled) setProducts(liveProducts);
         },
-        undefined,
-        { allowEmpty: true }
+        (err) => console.warn('Admin products listener warning:', err)
       );
 
       let currentFsIds = new Set<string>();
@@ -652,11 +648,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
     }
   };
 
+  const handleSaveTaobaoProduct = async (
+    payloadProduct: Partial<Product>,
+    targetStatus: 'draft' | 'published'
+  ) => {
+    await ensureCatalogSeededInFirestore();
+    const isEdit = Boolean(payloadProduct.id);
+    const savedProduct = isEdit
+      ? await updateProductInFirestore({
+          ...(payloadProduct as Partial<Product> & { id: string }),
+          status: targetStatus,
+        })
+      : await createProductInFirestore({
+          ...payloadProduct,
+          status: targetStatus,
+        });
+
+    const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+    fetch(isEdit ? `/api/admin/products/${savedProduct.id}` : '/api/admin/products', {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({ pin, product: savedProduct, forceDuplicate: true }),
+    }).catch(() => {});
+
+    setIsTaobaoModalOpen(false);
+    setTaobaoEditingProduct(null);
+    showNotification(
+      'success',
+      targetStatus === 'draft'
+        ? `បានរក្សាទុក "${savedProduct.nameKh}" ជាព្រាង (Draft)!`
+        : `បានផ្សាយលក់ "${savedProduct.nameKh}" លើវេបសាយជោគជ័យ!`
+    );
+    onRefreshData?.();
+  };
+
+  const handleToggleProductStatus = async (prod: Product) => {
+    const nextStatus: 'draft' | 'published' = prod.status === 'draft' ? 'published' : 'draft';
+    try {
+      setIsLoading(true);
+      await ensureCatalogSeededInFirestore();
+      const updated = await updateProductInFirestore({
+        ...prod,
+        id: prod.id,
+        status: nextStatus,
+      });
+      fetch(`/api/admin/products/${prod.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin, product: updated }),
+      }).catch(() => {});
+      setProducts((prev) => prev.map((p) => (p.id === prod.id ? { ...p, status: nextStatus } : p)));
+      showNotification(
+        'success',
+        nextStatus === 'published'
+          ? `បានផ្សាយលក់ "${prod.nameKh}" លើវេបសាយជោគជ័យ!`
+          : `បានប្ដូរ "${prod.nameKh}" ទៅជាព្រាង (Draft) ហើយលាក់ពីវេបសាយ!`
+      );
+      onRefreshData?.();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'មិនអាចប្ដូរស្ថានភាពទំនិញបានទេ');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const resetTaobaoImportState = () => {
-    setTaobaoInput('');
-    setTaobaoScreenshot('');
-    setTaobaoGalleryImages([]);
-    setTaobaoImportStatus(null);
     setProductFormError(null);
   };
 
@@ -703,16 +762,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
     });
   };
 
-  const handleTaobaoScreenshotUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const compressed = await compressImageFile(file, 1280, 0.85);
-      setTaobaoScreenshot(compressed);
-    } finally {
-      e.target.value = '';
-    }
-  };
+
 
   const handleMultiGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -753,7 +803,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
   };
 
   const handleRemoveGalleryImage = (urlToRemove: string) => {
-    setTaobaoGalleryImages((prev) => prev.filter((u) => u !== urlToRemove));
     setEditingProduct((prev) => {
       if (!prev) return prev;
       const current = Array.isArray(prev.images) ? prev.images : prev.image ? [prev.image] : [];
@@ -859,113 +908,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
     }
   };
 
-  const handleImportTaobao = async (overrideInput?: string) => {
-    const inputToUse = typeof overrideInput === 'string' ? overrideInput : taobaoInput;
-    if (!inputToUse.trim() && !taobaoScreenshot) {
-      setTaobaoImportStatus({
-        type: 'error',
-        text: 'សូមបិទភ្ជាប់លីង Taobao ឬបង្ហោះរូបភាព Screenshot ផលិតផលជាមុនសិន។',
-      });
-      return;
-    }
 
-    setIsImportingTaobao(true);
-    setTaobaoImportStatus(null);
-
-    try {
-      const res = await fetch('/api/admin/import-taobao', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pin,
-          taobaoInput: inputToUse,
-          imageBase64: taobaoScreenshot || undefined,
-          profitMarginUsd: Number.isFinite(taobaoMarkupUsd) ? taobaoMarkupUsd : 5,
-        }),
-      });
-
-      const data = await safeParseJson(res);
-      if (!res.ok || data._nonJson || !data.success) {
-        throw new Error(data.error || 'មិនអាចទាញទិន្នន័យពី Taobao បានទេ');
-      }
-
-      const imported = data.product || {};
-      const importedGallery: string[] = Array.isArray(imported.images) && imported.images.length > 0
-        ? imported.images
-        : imported.image
-        ? [imported.image]
-        : [];
-      setTaobaoGalleryImages(importedGallery);
-
-      setEditingProduct((prev) => {
-        if (!prev) return prev;
-        const mergedGallery = importedGallery.length > 0
-          ? importedGallery
-          : Array.isArray(prev.images) && prev.images.length > 0
-          ? prev.images
-          : prev.image
-          ? [prev.image]
-          : [];
-        return {
-          ...prev,
-          nameKh: imported.nameKh || prev.nameKh || '',
-          nameEn: imported.nameEn || prev.nameEn || '',
-          category: imported.category || prev.category || 'clothing',
-          categoryKh: imported.categoryKh || prev.categoryKh || 'ខោអាវ',
-          priceUsd: imported.priceUsd > 0 ? imported.priceUsd : prev.priceUsd || 0,
-          originalPriceUsd: imported.originalPriceUsd || prev.originalPriceUsd,
-          image: imported.image ? imported.image : mergedGallery[0] || prev.image || '',
-          images: mergedGallery,
-          sourceUrl: imported.sourceUrl || data.meta?.sourceUrl || data.meta?.extractedUrl || prev.sourceUrl || '',
-          badge: imported.badge || prev.badge || 'ម៉ូដថ្មី',
-          sizes:
-            Array.isArray(imported.sizes) && imported.sizes.length > 0
-              ? imported.sizes
-              : prev.sizes || ['M', 'L', 'XL'],
-          colors:
-            Array.isArray(imported.colors) && imported.colors.length > 0
-              ? imported.colors
-              : prev.colors || [{ name: 'ខ្មៅ (Black)', hex: '#111111' }],
-          descriptionKh: imported.descriptionKh || prev.descriptionKh || '',
-        };
-      });
-
-      const hasWarning = Boolean(data.meta?.wasBlockedByTaobao || !data.meta?.hasRealImage);
-      setTaobaoImportStatus({
-        type: hasWarning ? 'warning' : 'success',
-        text:
-          data.meta?.statusMessageKh ||
-          'បានទាញទិន្នន័យ និងបកប្រែជាភាសាខ្មែររួចរាល់! សូមពិនិត្យមើលម្ដងទៀតមុននឹងរក្សាទុក។',
-        priceCny: data.meta?.priceCny || 0,
-      });
-    } catch (err: any) {
-      const rawMsg = String(err?.message || '');
-      const cleanMsg =
-        rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')
-          ? 'កូតា AI បកប្រែប្រចាំថ្ងៃបានអស់ហើយ (20 ដង/ថ្ងៃ លើ Free Tier) — អ្នកអាចបំពេញឈ្មោះ តម្លៃ និងរូបភាពដោយផ្ទាល់ខាងក្រោមបានធម្មតា!'
-          : rawMsg || 'មានបញ្ហាក្នុងការទាញទិន្នន័យពី Taobao / 识货 / 微购相册';
-      setTaobaoImportStatus({
-        type: 'error',
-        text: cleanMsg,
-      });
-    } finally {
-      setIsImportingTaobao(false);
-    }
-  };
-
-  const handleTaobaoPaste = (e: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    const pasted = e.clipboardData?.getData('text') || '';
-    if (
-      /https?:\/\/[^\s]*(?:taobao\.com|tmall\.com|tb\.cn|1688\.com|shihuo\.cn|hupu\.com|szwego\.com|wsxcme\.com|wegooooo\.com)/i.test(
-        pasted
-      ) &&
-      !isImportingTaobao
-    ) {
-      setTimeout(() => {
-        handleImportTaobao(pasted);
-      }, 60);
-    }
-  };
 
   if (!isOpen) return null;
 
@@ -1230,9 +1173,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                           className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-2xs space-y-3"
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 pb-3">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center flex-wrap gap-2">
                               <span className="font-mono text-xs font-bold bg-neutral-100 text-neutral-800 px-2 py-0.5 rounded">
                                 #{order.id}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                                  order.paymentMethod === 'deposit_aba'
+                                    ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                }`}
+                              >
+                                {order.paymentMethod === 'deposit_aba' ? 'កក់ ៥០% ABA' : 'បង់ពេញ ១០០%'}
                               </span>
                               <span className="text-xs text-neutral-400 font-sans">
                                 {new Date(order.createdAt).toLocaleString('km-KH')}
@@ -1318,6 +1270,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                                 <span>សរុប (Total)៖</span>
                                 <span className="text-rose-600">{formatUsd(order.totalUsd)} ({order.totalKhr.toLocaleString()} ៛)</span>
                               </div>
+                              {order.paymentMethod === 'deposit_aba' && (() => {
+                                const dep = Math.round(order.totalUsd * 50) / 100;
+                                const rem = Math.round((order.totalUsd - dep) * 100) / 100;
+                                return (
+                                  <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] space-y-0.5">
+                                    <div className="flex justify-between font-bold text-amber-900">
+                                      <span>កក់មុន ៥០%៖</span>
+                                      <span>{formatUsd(dep)} ({formatKhr(dep)})</span>
+                                    </div>
+                                    <div className="flex justify-between font-semibold text-neutral-700">
+                                      <span>នៅសល់ត្រូវបង់៖</span>
+                                      <span>{formatUsd(rem)} ({formatKhr(rem)})</span>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
 
                             {/* Payment Slip & Actions */}
@@ -1396,49 +1364,107 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
 
             {/* TAB 2: PRODUCTS MANAGEMENT */}
             {activeTab === 'products' && (
-              <div className="flex-1 p-6 overflow-y-auto space-y-4">
-                <div className="flex items-center justify-between">
+              <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="font-bold text-neutral-900 text-sm">បញ្ជីផលិតផលក្នុងហាង</h3>
-                    <p className="text-xs text-neutral-500">អ្នកអាចបន្ថែម កែប្រែតម្លៃ ឬលុបទំនិញបានគ្រប់ពេល</p>
+                    <p className="text-xs text-neutral-500">
+                      គ្រប់គ្រងទំនិញផ្សាយលក់ ទំនិញព្រាង (Draft) និងការនាំចូលពី Taobao
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetTaobaoImportState();
-                      setNewGalleryUrl('');
-                      setIsCustomCategoryMode(false);
-                      const defaultImg = '/assets/images/blank_black_tshirt_1797500316678.jpg';
-                      setEditingProduct({
-                        code: `MSPN-${Date.now().toString().slice(-4)}`,
-                        nameKh: '',
-                        nameEn: '',
-                        category: 'clothing',
-                        categoryKh: 'ខោអាវ',
-                        priceUsd: 15.0,
-                        image: defaultImg,
-                        images: [defaultImg],
-                        sourceUrl: '',
-                        badge: 'ម៉ូដថ្មី',
-                        sizes: ['M (45-55kg)', 'L (55-65kg)', 'XL (65-75kg)', '2XL (75-88kg)'],
-                        colors: [{ name: 'ខ្មៅ (Black)', hex: '#171717', image: defaultImg }],
-                        descriptionKh: '',
-                      });
-                      setIsProductModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#111113] hover:bg-neutral-800 text-white rounded-xl text-xs font-bold transition shadow-xs"
-                  >
-                    <Plus className="w-4 h-4 text-[#C9A45C]" />
-                    <span>បន្ថែមទំនិញថ្មី (Add Product)</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTaobaoEditingProduct(null);
+                        setIsTaobaoModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                    >
+                      <Globe className="w-4 h-4" />
+                      <span>នាំចូលពី Taobao</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetTaobaoImportState();
+                        setNewGalleryUrl('');
+                        setIsCustomCategoryMode(false);
+                        const defaultImg = '/assets/images/blank_black_tshirt_1797500316678.jpg';
+                        setEditingProduct({
+                          code: `MSPN-${Date.now().toString().slice(-4)}`,
+                          nameKh: '',
+                          nameEn: '',
+                          category: 'clothing',
+                          categoryKh: 'ខោអាវ',
+                          priceUsd: 15.0,
+                          image: defaultImg,
+                          images: [defaultImg],
+                          sourceUrl: '',
+                          badge: 'ម៉ូដថ្មី',
+                          status: 'published',
+                          sizes: ['M (45-55kg)', 'L (55-65kg)', 'XL (65-75kg)', '2XL (75-88kg)'],
+                          colors: [{ name: 'ខ្មៅ (Black)', hex: '#171717', image: defaultImg }],
+                          descriptionKh: '',
+                        });
+                        setIsProductModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#111113] hover:bg-neutral-800 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                    >
+                      <Plus className="w-4 h-4 text-[#C9A45C]" />
+                      <span>បន្ថែមទំនិញថ្មី</span>
+                    </button>
+                  </div>
                 </div>
+
+                {/* Status Filter Bar */}
+                {products.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {[
+                      { id: 'all' as const, label: 'ទាំងអស់', count: products.length },
+                      {
+                        id: 'published' as const,
+                        label: 'ផ្សាយលក់ (Published)',
+                        count: products.filter((p) => p.status !== 'draft').length,
+                      },
+                      {
+                        id: 'draft' as const,
+                        label: 'ព្រាង (Draft)',
+                        count: products.filter((p) => p.status === 'draft').length,
+                      },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setProductStatusFilter(st.id)}
+                        className={`px-3 py-1.5 rounded-lg font-semibold transition inline-flex items-center gap-1.5 ${
+                          productStatusFilter === st.id
+                            ? 'bg-neutral-900 text-white'
+                            : 'bg-white text-neutral-600 border border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        <span>{st.label}</span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 rounded-full ${
+                            productStatusFilter === st.id
+                              ? 'bg-white/20 text-white'
+                              : 'bg-neutral-100 text-neutral-600'
+                          }`}
+                        >
+                          {st.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {products.length === 0 ? (
                   <div className="py-14 text-center bg-white rounded-2xl border border-neutral-200 p-6 space-y-3">
                     <Package className="w-10 h-10 text-neutral-300 mx-auto" />
                     <p className="font-bold text-neutral-800 text-sm">មិនទាន់មានទំនិញក្នុង Cloud Database ទេ</p>
                     <p className="text-xs text-neutral-500 max-w-md mx-auto">
-                      ចុចប៊ូតុងខាងក្រោមដើម្បីបញ្ចូលទំនិញគំរូ ៩ មុខចូល Cloud ជាអចិន្ត្រៃយ៍ ឬចុច "+ បន្ថែមទំនិញថ្មី"។
+                      ចុចប៊ូតុងខាងក្រោមដើម្បីបញ្ចូលទំនិញគំរូ ៩ មុខចូល Cloud ជាអចិន្ត្រៃយ៍ ឬចុច "នាំចូលពី Taobao"។
                     </p>
                     <button
                       type="button"
@@ -1463,10 +1489,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {products.map((prod) => (
+                  {products
+                    .filter((p) => {
+                      if (productStatusFilter === 'draft') return p.status === 'draft';
+                      if (productStatusFilter === 'published') return p.status !== 'draft';
+                      return true;
+                    })
+                    .map((prod) => {
+                    const isDraft = prod.status === 'draft';
+                    return (
                     <div
                       key={prod.id}
-                      className="bg-white p-3.5 rounded-2xl border border-neutral-200 shadow-2xs flex gap-3 items-start"
+                      className={`bg-white p-3.5 rounded-2xl border shadow-2xs flex gap-3 items-start ${
+                        isDraft ? 'border-amber-300 bg-amber-50/20' : 'border-neutral-200'
+                      }`}
                     >
                       <div className="relative shrink-0">
                         <img
@@ -1475,7 +1511,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                           referrerPolicy="no-referrer"
                           className="w-20 h-20 rounded-xl object-cover bg-neutral-100 border"
                         />
-                        {prod.image?.startsWith('/assets/images/') && (
+                        {isProductSampleImage(prod) && (
                           <span className="absolute top-1 left-1 bg-white/95 text-[#111113] text-[9px] font-bold px-1.5 py-0.5 rounded border border-stone-200 shadow-2xs">
                             រូបគំរូ
                           </span>
@@ -1487,20 +1523,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono text-neutral-400">{prod.code}</span>
-                          <span className="text-[10px] bg-stone-100 text-stone-700 font-semibold px-2 py-0.5 rounded">
-                            {prod.categoryKh}
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-mono text-neutral-400 truncate">{prod.code}</span>
+                          <span
+                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                              isDraft
+                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {isDraft ? 'ព្រាង (Draft)' : 'ផ្សាយលក់'}
                           </span>
                         </div>
                         <h4 className="font-bold text-neutral-900 text-xs line-clamp-1 mt-0.5">
                           {prod.nameKh}
                         </h4>
-                        <p className="text-xs font-bold text-neutral-900 tabular-nums mt-1">
-                          {formatUsd(prod.priceUsd)}
-                        </p>
-                        <div className="flex items-center flex-wrap gap-2 mt-2 pt-2 border-t border-neutral-100">
-                          <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold cursor-pointer transition">
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <p className="text-xs font-bold text-neutral-900 tabular-nums">
+                            {formatUsd(prod.priceUsd)}
+                          </p>
+                          <span className="text-[10px] bg-stone-100 text-stone-700 font-semibold px-1.5 py-0.5 rounded truncate">
+                            {prod.categoryKh}
+                          </span>
+                        </div>
+                        {typeof prod.calculatedCostUsd === 'number' && prod.calculatedCostUsd > 0 && (
+                          <p className="text-[10px] text-orange-700 font-mono mt-0.5">
+                            ដើម៖ ¥{prod.costCny || 0} → ${prod.calculatedCostUsd.toFixed(2)}
+                          </p>
+                        )}
+                        <div className="flex items-center flex-wrap gap-1.5 mt-2 pt-2 border-t border-neutral-100">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleProductStatus(prod)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
+                              isDraft
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
+                            }`}
+                          >
+                            {isDraft ? 'Publish លក់' : 'ដាក់ជាព្រាង'}
+                          </button>
+
+                          <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold cursor-pointer transition">
                             <Upload className="w-3 h-3" />
                             <span>ប្តូររូប</span>
                             <input
@@ -1514,23 +1578,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                               }}
                             />
                           </label>
+
                           <button
                             type="button"
                             onClick={() => {
-                              resetTaobaoImportState();
-                              setNewGalleryUrl('');
-                              setIsCustomCategoryMode(false);
-                              const initImages =
-                                Array.isArray(prod.images) && prod.images.length > 0
-                                  ? prod.images
-                                  : prod.image
-                                  ? [prod.image]
-                                  : [];
-                              setEditingProduct({
-                                ...prod,
-                                images: initImages,
-                              });
-                              setIsProductModalOpen(true);
+                              if (prod.isTaobaoImport || typeof prod.costCny === 'number') {
+                                setTaobaoEditingProduct(prod);
+                                setIsTaobaoModalOpen(true);
+                              } else {
+                                resetTaobaoImportState();
+                                setNewGalleryUrl('');
+                                setIsCustomCategoryMode(false);
+                                const initImages =
+                                  Array.isArray(prod.images) && prod.images.length > 0
+                                    ? prod.images
+                                    : prod.image
+                                    ? [prod.image]
+                                    : [];
+                                setEditingProduct({
+                                  ...prod,
+                                  images: initImages,
+                                });
+                                setIsProductModalOpen(true);
+                              }
                             }}
                             className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-700 hover:text-neutral-900"
                           >
@@ -1548,7 +1618,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                         </div>
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
                 )}
               </div>
@@ -1756,6 +1826,96 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                     </div>
                   </div>
 
+                  <hr className="border-neutral-200" />
+
+                  {/* Owner-Only Taobao Cost & Pricing Defaults */}
+                  <div>
+                    <h4 className="font-bold text-neutral-900 text-sm mb-1 text-orange-700 flex items-center gap-2">
+                      <Calculator className="w-4 h-4" />
+                      <span>ការកំណត់គណនាតម្លៃនាំចូលពី Taobao (Owner Only)</span>
+                    </h4>
+                    <p className="text-[11px] text-neutral-500 mb-3">
+                      តម្លៃលំនាំដើមទាំងនេះត្រូវបានរក្សាទុកជាឯកជនសម្រាប់តែម្ចាស់ហាង (មិនបង្ហាញទៅអតិថិជនឡើយ)។
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                      <div>
+                        <label className="block font-semibold text-neutral-700 mb-1">
+                          អត្រាប្តូរប្រាក់ (1 USD = CNY)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.1"
+                          value={settings.taobaoCnyPerUsd ?? DEFAULT_TAOBAO_PRICING.cnyPerUsd}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              taobaoCnyPerUsd: parseFloat(e.target.value) || DEFAULT_TAOBAO_PRICING.cnyPerUsd,
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-hidden font-mono font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-neutral-700 mb-1">
+                          ថ្លៃដឹក ចិន → កម្ពុជា ($ / kg)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.25"
+                          min="0"
+                          value={settings.shippingPerKgUsd ?? DEFAULT_TAOBAO_PRICING.shippingPerKgUsd}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              shippingPerKgUsd: parseFloat(e.target.value) || 0,
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-hidden font-mono font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-neutral-700 mb-1">
+                          ប្រាក់ចំណេញលំនាំដើម (Markup %)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={settings.defaultMarkupPercent ?? DEFAULT_TAOBAO_PRICING.markupPercent}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              defaultMarkupPercent: parseFloat(e.target.value) || 0,
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-hidden font-mono font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-neutral-700 mb-1">
+                          ការបង្គត់តម្លៃលក់ (Rounding)
+                        </label>
+                        <select
+                          value={settings.priceRoundingStep ?? DEFAULT_TAOBAO_PRICING.roundingStep}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              priceRoundingStep: Number(e.target.value) === 1 ? 1 : 0.5,
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-hidden font-mono font-bold"
+                        >
+                          <option value={0.5}>បង្គត់ត្រឹម $0.50</option>
+                          <option value={1}>បង្គត់ត្រឹម $1.00</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="pt-2 flex justify-end">
                     <button
                       type="submit"
@@ -1797,9 +1957,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
       {isProductModalOpen && editingProduct && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs">
           <div className="relative max-w-xl w-full bg-white rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
-            {/* Fixed Top Header + Pinned Taobao Auto-Import Bar */}
+            {/* Fixed Top Header */}
             <div className="p-5 pb-3 border-b border-neutral-100 bg-white shrink-0">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between">
                 <h3 className="font-bold text-neutral-900 text-base">
                   {editingProduct.id ? 'កែប្រែព័ត៌មានទំនិញ' : 'បន្ថែមទំនិញថ្មី'}
                 </h3>
@@ -1810,107 +1970,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                 >
                   <X className="w-5 h-5" />
                 </button>
-              </div>
-
-              {/* Taobao / 识货 (Shihuo) Link Auto-Import + Khmer Translation */}
-              <div className="rounded-xl border border-orange-200 bg-orange-50/75 p-3 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-bold text-orange-900">
-                    <Link2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>បិទភ្ជាប់លីង Taobao / 识货 / 微购相册 (ទាញស្វ័យប្រវត្តិ + បកប្រែខ្មែរ/អង់គ្លេស)</span>
-                  </div>
-                </div>
-
-                <div className="flex gap-2 items-start">
-                  <input
-                    type="text"
-                    placeholder="Paste លីង Taobao, 识货 (shihuo.cn), ឬ 微购相册 (szwego.com) ទីនេះ..."
-                    value={taobaoInput}
-                    onChange={(e) => setTaobaoInput(e.target.value)}
-                    onPaste={handleTaobaoPaste}
-                    className="flex-1 px-3 py-2 bg-white border border-orange-200 rounded-xl text-xs focus:outline-hidden focus:border-orange-500 placeholder:text-neutral-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleImportTaobao()}
-                    disabled={isImportingTaobao}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition shrink-0"
-                  >
-                    {isImportingTaobao ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>កំពុងទាញ...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Link2 className="w-3.5 h-3.5" />
-                        <span>ទាញទិន្នន័យ</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-900">
-                    <span>បូកថ្លៃដឹក+ចំណេញ ($):</span>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      value={taobaoMarkupUsd}
-                      onChange={(e) => setTaobaoMarkupUsd(parseFloat(e.target.value) || 0)}
-                      className="w-14 px-2 py-0.5 bg-white border border-orange-200 rounded-lg font-mono text-center text-xs"
-                    />
-                  </label>
-
-                  <div className="flex items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-orange-100/60 border border-orange-200 rounded-lg text-[11px] font-semibold text-orange-800 cursor-pointer transition">
-                      <Upload className="w-3 h-3" />
-                      <span>{taobaoScreenshot ? 'បានភ្ជាប់ Screenshot ✓' : 'ភ្ជាប់ Screenshot (បើលីងបិទ)'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleTaobaoScreenshotUpload}
-                        className="hidden"
-                      />
-                    </label>
-                    {taobaoScreenshot && (
-                      <button
-                        type="button"
-                        onClick={() => setTaobaoScreenshot('')}
-                        className="text-[11px] text-neutral-500 hover:text-red-600 font-medium"
-                      >
-                        ដករូបចេញ
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {taobaoImportStatus && (
-                  <div
-                    className={`p-2.5 rounded-xl text-[11px] font-medium flex items-start gap-2 overflow-hidden ${
-                      taobaoImportStatus.type === 'success'
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : taobaoImportStatus.type === 'warning'
-                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                        : 'bg-red-50 text-red-700 border border-red-200'
-                    }`}
-                  >
-                    {taobaoImportStatus.type === 'success' ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    )}
-                    <div className="space-y-0.5 min-w-0 flex-1">
-                      <p className="break-words">{taobaoImportStatus.text}</p>
-                      {taobaoImportStatus.priceCny ? (
-                        <p className="font-mono text-[10px] opacity-80">
-                          តម្លៃដើម: ¥{taobaoImportStatus.priceCny} + ថ្លៃដឹក/ចំណេញ ${taobaoMarkupUsd}
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
 
@@ -2123,7 +2182,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
                       [
                         ...(editingProduct.image ? [editingProduct.image] : []),
                         ...(Array.isArray(editingProduct.images) ? editingProduct.images : []),
-                        ...taobaoGalleryImages,
                       ].filter(Boolean)
                     )
                   );
@@ -2644,6 +2702,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isOpen, onClose, onRefre
           </div>
         </div>
       )}
+
+      {/* Manual Taobao Import Modal */}
+      <TaobaoImportModal
+        isOpen={isTaobaoModalOpen}
+        onClose={() => {
+          setIsTaobaoModalOpen(false);
+          setTaobaoEditingProduct(null);
+        }}
+        existingProducts={products}
+        settings={settings}
+        adminPin={pin || settings?.adminPin || '1234'}
+        initialProduct={taobaoEditingProduct}
+        onSaveProduct={handleSaveTaobaoProduct}
+        onSwitchToExisting={(existing) => {
+          setTaobaoEditingProduct(existing);
+        }}
+        onOpenPricingSettings={() => {
+          setIsTaobaoModalOpen(false);
+          setActiveTab('settings');
+        }}
+      />
     </div>
   );
 };

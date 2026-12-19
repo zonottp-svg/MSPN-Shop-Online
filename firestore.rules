@@ -38,6 +38,7 @@ service cloud.firestore {
       );
     }
 
+    // Public Storefront Product (Strictly Published & Sanitized: NO sourceUrl, Chinese title, screenshot, CNY costs, or markups)
     function isValidProduct(data) {
       return data.keys().hasAll([
         'id', 'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
@@ -46,8 +47,10 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
-        'priceUsd', 'originalPriceUsd', 'image', 'images', 'sourceUrl',
-        'badge', 'sizes', 'colors', 'descriptionKh', 'rating', 'reviewCount',
+        'priceUsd', 'originalPriceUsd', 'image', 'images',
+        'badge', 'sizes', 'sizePriceDiffs', 'sizeChartNoteKh',
+        'waitDays', 'isSampleImage', 'status',
+        'colors', 'descriptionKh', 'rating', 'reviewCount',
         'sortOrder', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -63,16 +66,86 @@ service cloud.firestore {
         data.images is list && data.images.size() <= 12 &&
         (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 600000))
       )) &&
-      (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1500)) &&
       (!('badge' in data) || (data.badge is string && data.badge.size() <= 80)) &&
       data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 24 &&
       data.sizes[0] is string && data.sizes[0].size() <= 80 &&
+      (!('sizePriceDiffs' in data) || data.sizePriceDiffs is map) &&
+      (!('sizeChartNoteKh' in data) || (data.sizeChartNoteKh is string && data.sizeChartNoteKh.size() <= 1000)) &&
+      (!('waitDays' in data) || (data.waitDays is string && data.waitDays.size() <= 80)) &&
+      (!('isSampleImage' in data) || data.isSampleImage is bool) &&
+      (!('status' in data) || data.status == 'published') &&
       data.colors is list && data.colors.size() <= 20 &&
       (data.colors.size() == 0 || data.colors[0] is map) &&
       data.descriptionKh is string && data.descriptionKh.size() <= 4000 &&
       data.rating is number && data.rating >= 0 && data.rating <= 5 &&
       data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 1000000 &&
       (!('sortOrder' in data) || data.sortOrder is number) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Admin-Only Product Workspace (Drafts + Published + Private Taobao sourcing, Chinese reference, screenshot & cost math)
+    function isValidAdminProduct(data) {
+      return data.keys().hasAll([
+        'id', 'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
+        'priceUsd', 'image', 'sizes', 'colors', 'descriptionKh',
+        'status', 'rating', 'reviewCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
+        'priceUsd', 'originalPriceUsd', 'image', 'images',
+        'badge', 'sizes', 'sizePriceDiffs', 'sizeChartNoteKh',
+        'waitDays', 'isSampleImage', 'status',
+        'colors', 'descriptionKh', 'rating', 'reviewCount', 'sortOrder',
+        'sourceUrl', 'taobaoItemId', 'referenceTitleZh', 'referenceShopName', 'taobaoScreenshotUrl',
+        'costCny', 'chinaShippingCny',
+        'weightKg', 'cnyRateUsed', 'shippingPerKgUsed', 'markupPercentUsed',
+        'roundingStepUsed', 'calculatedCostUsd', 'calculatedIntlShippingUsd',
+        'suggestedPriceUsd', 'isTaobaoImport', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.code is string && data.code.size() >= 1 && data.code.size() <= 64 &&
+      data.nameKh is string && data.nameKh.size() >= 1 && data.nameKh.size() <= 300 &&
+      data.nameEn is string && data.nameEn.size() <= 300 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+      data.categoryKh is string && data.categoryKh.size() >= 1 && data.categoryKh.size() <= 100 &&
+      data.priceUsd is number && data.priceUsd >= 0 && data.priceUsd <= 100000 &&
+      (!('originalPriceUsd' in data) || (data.originalPriceUsd is number && data.originalPriceUsd >= 0 && data.originalPriceUsd <= 100000)) &&
+      data.image is string && data.image.size() >= 1 && data.image.size() <= 600000 &&
+      (!('images' in data) || (
+        data.images is list && data.images.size() <= 12 &&
+        (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 600000))
+      )) &&
+      (!('badge' in data) || (data.badge is string && data.badge.size() <= 80)) &&
+      data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 24 &&
+      data.sizes[0] is string && data.sizes[0].size() <= 80 &&
+      (!('sizePriceDiffs' in data) || data.sizePriceDiffs is map) &&
+      (!('sizeChartNoteKh' in data) || (data.sizeChartNoteKh is string && data.sizeChartNoteKh.size() <= 1000)) &&
+      (!('waitDays' in data) || (data.waitDays is string && data.waitDays.size() <= 80)) &&
+      (!('isSampleImage' in data) || data.isSampleImage is bool) &&
+      data.status in ['draft', 'published'] &&
+      data.colors is list && data.colors.size() <= 20 &&
+      (data.colors.size() == 0 || data.colors[0] is map) &&
+      data.descriptionKh is string && data.descriptionKh.size() <= 4000 &&
+      data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+      data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 1000000 &&
+      (!('sortOrder' in data) || data.sortOrder is number) &&
+      (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1500)) &&
+      (!('taobaoItemId' in data) || (data.taobaoItemId is string && data.taobaoItemId.size() <= 64)) &&
+      (!('referenceTitleZh' in data) || (data.referenceTitleZh is string && data.referenceTitleZh.size() <= 500)) &&
+      (!('referenceShopName' in data) || (data.referenceShopName is string && data.referenceShopName.size() <= 200)) &&
+      (!('taobaoScreenshotUrl' in data) || (data.taobaoScreenshotUrl is string && data.taobaoScreenshotUrl.size() <= 600000)) &&
+      (!('costCny' in data) || (data.costCny is number && data.costCny >= 0 && data.costCny <= 1000000)) &&
+      (!('chinaShippingCny' in data) || (data.chinaShippingCny is number && data.chinaShippingCny >= 0 && data.chinaShippingCny <= 1000000)) &&
+      (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 10000)) &&
+      (!('cnyRateUsed' in data) || (data.cnyRateUsed is number && data.cnyRateUsed > 0 && data.cnyRateUsed <= 1000)) &&
+      (!('shippingPerKgUsed' in data) || (data.shippingPerKgUsed is number && data.shippingPerKgUsed >= 0 && data.shippingPerKgUsed <= 10000)) &&
+      (!('markupPercentUsed' in data) || (data.markupPercentUsed is number && data.markupPercentUsed >= 0 && data.markupPercentUsed <= 10000)) &&
+      (!('roundingStepUsed' in data) || (data.roundingStepUsed is number && (data.roundingStepUsed == 0.5 || data.roundingStepUsed == 1 || data.roundingStepUsed == 1.0))) &&
+      (!('calculatedCostUsd' in data) || (data.calculatedCostUsd is number && data.calculatedCostUsd >= 0 && data.calculatedCostUsd <= 1000000)) &&
+      (!('calculatedIntlShippingUsd' in data) || (data.calculatedIntlShippingUsd is number && data.calculatedIntlShippingUsd >= 0 && data.calculatedIntlShippingUsd <= 1000000)) &&
+      (!('suggestedPriceUsd' in data) || (data.suggestedPriceUsd is number && data.suggestedPriceUsd >= 0 && data.suggestedPriceUsd <= 1000000)) &&
+      (!('isTaobaoImport' in data) || data.isTaobaoImport is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -106,10 +179,18 @@ service cloud.firestore {
 
     function isValidAdminConfig(data) {
       return data.keys().hasAll(['telegramBotToken', 'telegramChatId', 'adminPin', 'updatedAt']) &&
-      data.keys().hasOnly(['telegramBotToken', 'telegramChatId', 'adminPin', 'updatedAt']) &&
+      data.keys().hasOnly([
+        'telegramBotToken', 'telegramChatId', 'adminPin',
+        'taobaoCnyPerUsd', 'shippingPerKgUsd', 'defaultMarkupPercent', 'priceRoundingStep',
+        'updatedAt'
+      ]) &&
       data.telegramBotToken is string && data.telegramBotToken.size() <= 200 &&
       data.telegramChatId is string && data.telegramChatId.size() <= 80 &&
       data.adminPin is string && data.adminPin.size() >= 4 && data.adminPin.size() <= 32 &&
+      (!('taobaoCnyPerUsd' in data) || (data.taobaoCnyPerUsd is number && data.taobaoCnyPerUsd > 0 && data.taobaoCnyPerUsd <= 1000)) &&
+      (!('shippingPerKgUsd' in data) || (data.shippingPerKgUsd is number && data.shippingPerKgUsd >= 0 && data.shippingPerKgUsd <= 1000)) &&
+      (!('defaultMarkupPercent' in data) || (data.defaultMarkupPercent is number && data.defaultMarkupPercent >= 0 && data.defaultMarkupPercent <= 5000)) &&
+      (!('priceRoundingStep' in data) || (data.priceRoundingStep is number && (data.priceRoundingStep == 0.5 || data.priceRoundingStep == 1 || data.priceRoundingStep == 1.0))) &&
       data.updatedAt is timestamp;
     }
 
@@ -194,7 +275,7 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
-    // 1. Public Store Catalog (Admin write-only)
+    // 1. Public Store Catalog (Published & Sanitized Only; Admin write-only)
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
@@ -212,9 +293,42 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
-          'priceUsd', 'originalPriceUsd', 'image', 'images', 'sourceUrl',
-          'badge', 'sizes', 'colors', 'descriptionKh', 'rating', 'reviewCount',
+          'priceUsd', 'originalPriceUsd', 'image', 'images',
+          'badge', 'sizes', 'sizePriceDiffs', 'sizeChartNoteKh',
+          'waitDays', 'isSampleImage', 'status',
+          'colors', 'descriptionKh', 'rating', 'reviewCount',
           'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // 1b. Admin-Only Product Workspace (Drafts + Private Taobao Links, Chinese Title, Screenshot, Costs & Markups)
+    match /adminProducts/{productId} {
+      allow get: if isAdmin() && isValidId(productId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(productId) &&
+        isValidAdminProduct(incoming()) &&
+        incoming().id == productId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(productId) &&
+        isValidAdminProduct(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'nameKh', 'nameEn', 'category', 'categoryKh',
+          'priceUsd', 'originalPriceUsd', 'image', 'images',
+          'badge', 'sizes', 'sizePriceDiffs', 'sizeChartNoteKh',
+          'waitDays', 'isSampleImage', 'status',
+          'colors', 'descriptionKh', 'rating', 'reviewCount', 'sortOrder',
+          'sourceUrl', 'taobaoItemId', 'referenceTitleZh', 'referenceShopName', 'taobaoScreenshotUrl',
+          'costCny', 'chinaShippingCny',
+          'weightKg', 'cnyRateUsed', 'shippingPerKgUsed', 'markupPercentUsed',
+          'roundingStepUsed', 'calculatedCostUsd', 'calculatedIntlShippingUsd',
+          'suggestedPriceUsd', 'isTaobaoImport', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(productId);
     }
@@ -252,7 +366,9 @@ service cloud.firestore {
         isValidAdminConfig(incoming()) &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'telegramBotToken', 'telegramChatId', 'adminPin', 'updatedAt'
+          'telegramBotToken', 'telegramChatId', 'adminPin',
+          'taobaoCnyPerUsd', 'shippingPerKgUsd', 'defaultMarkupPercent', 'priceRoundingStep',
+          'updatedAt'
         ]);
       allow delete: if false;
     }

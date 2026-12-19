@@ -3,9 +3,19 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
 import { PRODUCTS, STORE_INFO, EXCHANGE_RATE } from './src/data/products.js';
 import type { Order, StoreSettings } from './src/types/store.js';
+import {
+  DEFAULT_TAOBAO_PRICING,
+  extractTaobaoReference,
+  findDuplicateTaobaoProduct,
+  generateNextTaobaoCode,
+  sanitizePublicProduct,
+} from './src/lib/taobaoImport.js';
+import {
+  analyzeTaobaoScreenshotWithGemini,
+  fetchTaobaoProductServerSide,
+} from './server-taobao.js';
 
 dotenv.config();
 
@@ -30,9 +40,74 @@ const SEED_DATA_DIR = fs.existsSync(path.resolve(process.cwd(), 'data', 'store-d
   : path.resolve(__dirname, 'data');
 const SEED_DB_FILE = path.join(SEED_DATA_DIR, 'store-db.json');
 const RUNTIME_DB_FILE = IS_VERCEL ? '/tmp/mspn-store-db.json' : SEED_DB_FILE;
+const MEDIA_DIR = IS_VERCEL ? '/tmp/mspn-media' : path.join(SEED_DATA_DIR, 'media');
 
 if (!IS_VERCEL && !fs.existsSync(SEED_DATA_DIR)) {
   fs.mkdirSync(SEED_DATA_DIR, { recursive: true });
+}
+try {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+} catch (err) {
+  console.warn('Could not initialize media directory:', err);
+}
+
+const ADMIN_EMAIL_LOWER = 'zonottp@gmail.com';
+let cachedFirebaseApiKey: string | null = null;
+
+function getFirebaseApiKey(): string {
+  if (cachedFirebaseApiKey !== null) return cachedFirebaseApiKey;
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidatePaths) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+        if (parsed?.apiKey) {
+          cachedFirebaseApiKey = String(parsed.apiKey);
+          return cachedFirebaseApiKey;
+        }
+      }
+    } catch {
+      // ignore config read error
+    }
+  }
+  cachedFirebaseApiKey = '';
+  return '';
+}
+
+async function isAuthorizedAdminRequest(req: express.Request, bodyPin?: unknown): Promise<boolean> {
+  if (typeof bodyPin === 'string' && bodyPin.length > 0 && bodyPin === db.settings.adminPin) {
+    return true;
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const idToken = match[1].trim();
+  const apiKey = getFirebaseApiKey();
+  if (!idToken || !apiKey) return false;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    const user = Array.isArray(data?.users) ? data.users[0] : null;
+    return Boolean(
+      user &&
+        user.emailVerified === true &&
+        typeof user.email === 'string' &&
+        user.email.toLowerCase() === ADMIN_EMAIL_LOWER
+    );
+  } catch {
+    return false;
+  }
 }
 
 // Default initial state
@@ -53,6 +128,10 @@ const defaultSettings: StoreSettings = {
   deliveryNoticeKh: STORE_INFO.deliveryKh,
   exchangeRate: EXCHANGE_RATE,
   adminPin: '1234',
+  taobaoCnyPerUsd: DEFAULT_TAOBAO_PRICING.cnyPerUsd,
+  shippingPerKgUsd: DEFAULT_TAOBAO_PRICING.shippingPerKgUsd,
+  defaultMarkupPercent: DEFAULT_TAOBAO_PRICING.markupPercent,
+  priceRoundingStep: DEFAULT_TAOBAO_PRICING.roundingStep,
 };
 
 interface DbState {
@@ -217,9 +296,17 @@ async function sendTelegramNotification(
 
 // ----------------- API ENDPOINTS -----------------
 
-// 1. Get Store Settings & Public Info
+// 1. Get Store Settings & Public Info (strictly excludes owner-only pricing/PIN/bot tokens)
 app.get('/api/settings', (_req, res) => {
-  const { adminPin, telegramBotToken, ...publicSettings } = db.settings;
+  const {
+    adminPin: _pin,
+    telegramBotToken,
+    taobaoCnyPerUsd: _cny,
+    shippingPerKgUsd: _ship,
+    defaultMarkupPercent: _markup,
+    priceRoundingStep: _step,
+    ...publicSettings
+  } = db.settings;
   res.json({
     settings: {
       ...publicSettings,
@@ -272,44 +359,86 @@ app.post('/api/telegram/test', async (req, res) => {
   }
 });
 
-// 5. Get Products
+// 5. Get Public Storefront Products (Published only, strictly strips owner-only Taobao/cost fields)
 app.get('/api/products', (_req, res) => {
+  const publicProducts = db.products
+    .filter((p) => p && p.status !== 'draft')
+    .map((p) => sanitizePublicProduct(p));
+  res.json({ products: publicProducts });
+});
+
+// 5b. Admin Get All Products (Drafts + Published + private Taobao/cost fields, PIN-gated)
+app.post('/api/admin/products/list', (req, res) => {
+  const { pin } = req.body || {};
+  if (pin !== db.settings.adminPin) {
+    return res.status(401).json({ error: 'លេខកូដសម្ងាត់ Admin មិនត្រឹមត្រូវ (Invalid PIN)' });
+  }
   res.json({ products: db.products });
 });
 
-// 6. Admin Create Product
-app.post('/api/admin/products', (req, res) => {
-  const { pin, product } = req.body || {};
-  if (pin !== db.settings.adminPin) {
+// 6. Admin Create Product (or upsert when synced with matching id)
+app.post('/api/admin/products', async (req, res) => {
+  const { pin, product, forceDuplicate } = req.body || {};
+  if (!(await isAuthorizedAdminRequest(req, pin))) {
     return res.status(401).json({ error: 'លេខកូដ PIN មិនត្រឹមត្រូវ (Invalid PIN)' });
   }
   if (!product || !String(product.nameKh || '').trim()) {
     return res.status(400).json({ error: 'សូមបញ្ចូលឈ្មោះទំនិញជាភាសាខ្មែរ' });
   }
 
+  const existingByIdIdx = product.id ? db.products.findIndex((p) => p.id === product.id) : -1;
+
+  if (existingByIdIdx === -1 && (product.sourceUrl || product.taobaoItemId) && !forceDuplicate) {
+    const dup =
+      (product.sourceUrl ? findDuplicateTaobaoProduct(String(product.sourceUrl), db.products) : null) ||
+      (product.taobaoItemId
+        ? findDuplicateTaobaoProduct(`https://item.taobao.com/item.htm?id=${product.taobaoItemId}`, db.products)
+        : null);
+    if (dup) {
+      return res.status(409).json({
+        error: `លីង Taobao នេះមានរួចហើយនៅលើទំនិញ "${dup.nameKh}" (${dup.code})`,
+        duplicateProduct: { id: dup.id, code: dup.code, nameKh: dup.nameKh, status: dup.status || 'published' },
+      });
+    }
+  }
+
+  const taobaoRef = product.sourceUrl ? extractTaobaoReference(String(product.sourceUrl)) : null;
+  const resolvedItemId = String(product.taobaoItemId || taobaoRef?.itemId || '').trim();
+  const generatedCode =
+    product.code ||
+    (product.isTaobaoImport ? generateNextTaobaoCode(db.products) : `MSPN-${Date.now().toString().slice(-4)}`);
+
   const newProduct = {
     ...product,
-    id: `p-${Date.now()}`,
-    code: product.code || `MSPN-${Date.now().toString().slice(-4)}`,
+    id: product.id || `p-${Date.now()}`,
+    code: generatedCode,
     category: product.category || 'clothing',
     categoryKh: product.categoryKh || 'ខោអាវ',
     priceUsd: Number(product.priceUsd) || 0,
     sizes: Array.isArray(product.sizes) && product.sizes.length > 0 ? product.sizes : ['Free Size'],
     colors: Array.isArray(product.colors) ? product.colors : [],
     descriptionKh: product.descriptionKh || '',
-    rating: product.rating || 5.0,
-    reviewCount: product.reviewCount || 1,
+    status: product.status === 'draft' ? 'draft' : 'published',
+    waitDays: product.waitDays || '៧-១៤ ថ្ងៃ',
+    ...(taobaoRef?.cleanUrl ? { sourceUrl: taobaoRef.cleanUrl } : {}),
+    ...(resolvedItemId ? { taobaoItemId: resolvedItemId } : {}),
+    rating: Number.isFinite(Number(product.rating)) ? Number(product.rating) : 0,
+    reviewCount: Number.isFinite(Number(product.reviewCount)) ? Number(product.reviewCount) : 0,
   };
 
-  db.products.unshift(newProduct);
+  if (existingByIdIdx !== -1) {
+    db.products[existingByIdIdx] = { ...db.products[existingByIdIdx], ...newProduct };
+  } else {
+    db.products.unshift(newProduct);
+  }
   saveDb(db);
   res.json({ success: true, product: newProduct });
 });
 
 // 7. Admin Update Product
-app.put('/api/admin/products/:id', (req, res) => {
+app.put('/api/admin/products/:id', async (req, res) => {
   const { pin, product } = req.body || {};
-  if (pin !== db.settings.adminPin) {
+  if (!(await isAuthorizedAdminRequest(req, pin))) {
     return res.status(401).json({ error: 'Invalid PIN' });
   }
 
@@ -318,7 +447,7 @@ app.put('/api/admin/products/:id', (req, res) => {
     return res.status(404).json({ error: 'Product not found' });
   }
 
-  db.products[index] = { ...db.products[index], ...product };
+  db.products[index] = { ...db.products[index], ...product, id: req.params.id };
   saveDb(db);
   res.json({ success: true, product: db.products[index] });
 });
@@ -402,9 +531,16 @@ app.post('/api/orders', async (req, res) => {
     }
   });
 
+  const tgDepositUsd = Math.round(Number(newOrder.totalUsd || 0) * 50) / 100;
+  const tgRemainingUsd = Math.round((Number(newOrder.totalUsd || 0) - tgDepositUsd) * 100) / 100;
   tgMessage += `━━━━━━━━━━━━━━━━━━━━\n`;
   tgMessage += `💰 <b>សរុប៖ $${newOrder.totalUsd.toFixed(2)} (${newOrder.totalKhr.toLocaleString()} ៛)</b>\n`;
-  tgMessage += `💳 <b>ការទូទាត់៖</b> ${newOrder.paymentMethod === 'aba_khqr' ? 'ABA Bank KHQR' : 'កក់ប្រាក់តាម ABA'}\n`;
+  if (newOrder.paymentMethod === 'deposit_aba') {
+    tgMessage += `💳 <b>ការទូទាត់៖</b> កក់ប្រាក់ ៥០% តាម ABA\n`;
+    tgMessage += `💵 <b>ប្រាក់កក់ ៥០%៖</b> $${tgDepositUsd.toFixed(2)} | <b>នៅសល់៖</b> $${tgRemainingUsd.toFixed(2)}\n`;
+  } else {
+    tgMessage += `💳 <b>ការទូទាត់៖</b> បង់ពេញ ១០០% (ABA Bank KHQR)\n`;
+  }
   tgMessage += `🧾 <b>វិក្កយបត្រ (Slip)៖</b> ${newOrder.paymentSlipUrl ? '✅ មានភ្ជាប់រូបភាព' : '⏳ រង់ចាំពិនិត្យ'}\n`;
   tgMessage += `⏰ <b>កាលបរិច្ឆេទ៖</b> ${new Date().toLocaleString('km-KH')}`;
 
@@ -429,9 +565,15 @@ app.post('/api/orders', async (req, res) => {
   db.orders.unshift(newOrder);
   saveDb(db);
 
+  // Never expose owner sourceUrl links in customer HTTP response
+  const customerSafeOrder: Order = {
+    ...newOrder,
+    items: newOrder.items.map(({ sourceUrl: _src, ...rest }) => rest),
+  };
+
   res.json({
     success: true,
-    order: newOrder,
+    order: customerSafeOrder,
     telegramNotificationStatus: newOrder.telegramNotificationStatus,
   });
 });
@@ -504,7 +646,7 @@ app.get('/api/orders/track', (req, res) => {
     customerName: o.customerName,
     customerPhone: o.customerPhone,
     customerAddress: o.customerAddress,
-    items: o.items,
+    items: Array.isArray(o.items) ? o.items.map(({ sourceUrl: _src, ...rest }) => rest) : [],
     totalUsd: o.totalUsd,
     totalKhr: o.totalKhr,
     paymentMethod: o.paymentMethod,
@@ -572,761 +714,72 @@ app.delete('/api/admin/orders/:id', (req, res) => {
   res.json({ success: true });
 });
 
-// ----------------- TAOBAO AUTO-IMPORT + KHMER TRANSLATION -----------------
-function isSafeExternalUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
+// 15. Serve Downloaded Supplier Media Safely From Shop Storage (No External Hotlinking)
+app.get('/api/media/:filename', (req, res) => {
+  const filename = String(req.params.filename || '').trim();
+  if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)$/i.test(filename)) {
+    return res.status(400).json({ error: 'Invalid media filename' });
   }
-}
-
-function normalizeImageUrl(raw: string): string {
-  const cleaned = (raw || '').trim();
-  if (!cleaned) return '';
-  if (cleaned.startsWith('//')) return `https:${cleaned}`;
-  if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) return cleaned;
-  return '';
-}
-
-function extractTaobaoInputDetails(rawInput: string) {
-  const urlMatch = rawInput.match(/https?:\/\/[^\s"'<>\]】」]+/i);
-  const extractedUrl = urlMatch ? urlMatch[0].replace(/[.,;!?]+$/, '') : '';
-  const isShihuo = /shihuo\.cn|shihuo\.hupu\.com|识货/i.test(rawInput);
-  const isWegou = /szwego\.com|wsxcme\.com|wegooooo\.com|微购相册|微商相册/i.test(rawInput);
-  const wegouMatch = extractedUrl.match(
-    /(?:theme_detail|goods_detail|weshop\/goods)\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/i
-  );
-  const idMatch =
-    extractedUrl.match(/[?&](?:id|goods_id|style_id|styleId|goodsId)=([A-Za-z0-9_-]{4,})/i) ||
-    extractedUrl.match(/\/(?:item|detail|goods|style)\/(\d{4,})(?:\.htm|\.html)?/i) ||
-    extractedUrl.match(/\/i(\d{6,})\.htm/i) ||
-    rawInput.match(/\b(\d{8,14})\b/);
-  const itemId = wegouMatch ? wegouMatch[2] : idMatch ? idMatch[1] : '';
-  const shopId = wegouMatch ? wegouMatch[1] : '';
-  const quoteMatch = rawInput.match(/「([^」]+)」|【([^】]+)】/);
-  const shareTitle = (quoteMatch?.[1] || quoteMatch?.[2] || '').trim();
-  return { extractedUrl, itemId, shopId, shareTitle, isShihuo, isWegou };
-}
-
-async function fetchTaobaoH5Detail(itemId: string) {
-  const result = {
-    title: '',
-    images: [] as string[],
-    priceText: '',
-    skuProps: [] as { name: string; values: string[] }[],
-    specsText: '',
-    ok: false,
+  const resolvedDir = path.resolve(MEDIA_DIR);
+  const resolvedFile = path.resolve(resolvedDir, filename);
+  if (!resolvedFile.startsWith(resolvedDir + path.sep) || !fs.existsSync(resolvedFile)) {
+    return res.status(404).json({ error: 'Media not found' });
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
   };
-  if (!itemId) return result;
+  res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.sendFile(resolvedFile);
+});
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
-  try {
-    const apiUrl = `https://h5api.m.taobao.com/h5/mtop.taobao.detail.getdetail/6.0/?data=${encodeURIComponent(
-      JSON.stringify({ itemNumId: itemId })
-    )}`;
-    const response = await fetch(apiUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
-        Referer: `https://detail.m.tmall.com/item.htm?id=${itemId}`,
-        Accept: 'application/json, text/plain, */*',
-      },
-    });
-    const text = await response.text();
-    const json = JSON.parse(text);
-    const data = json?.data;
-    if (!data?.item) return result;
-
-    result.title = data.item.title || '';
-    if (Array.isArray(data.item.images)) {
-      result.images = data.item.images
-        .map((img: string) => normalizeImageUrl(img))
-        .filter(Boolean)
-        .slice(0, 8);
-    }
-
-    if (Array.isArray(data.skuBase?.props)) {
-      result.skuProps = data.skuBase.props.map((prop: any) => ({
-        name: String(prop.name || ''),
-        values: Array.isArray(prop.values)
-          ? prop.values.map((v: any) => String(v.name || '')).filter(Boolean).slice(0, 12)
-          : [],
-      }));
-    }
-
-    if (Array.isArray(data.props?.groupProps)) {
-      const pairs: string[] = [];
-      for (const group of data.props.groupProps) {
-        for (const obj of Object.values(group || {}) as any[]) {
-          if (Array.isArray(obj)) {
-            for (const entry of obj) {
-              for (const [k, v] of Object.entries(entry || {})) {
-                pairs.push(`${k}: ${v}`);
-              }
-            }
-          }
-        }
-      }
-      result.specsText = pairs.slice(0, 18).join('; ');
-    }
-
-    if (Array.isArray(data.apiStack) && data.apiStack[0]?.value) {
-      try {
-        const stackVal = JSON.parse(data.apiStack[0].value);
-        result.priceText =
-          stackVal?.price?.price?.priceText ||
-          stackVal?.price?.transmitPrice?.priceText ||
-          stackVal?.price?.extraPrices?.[0]?.priceText ||
-          '';
-      } catch {
-        // Ignore nested parse failure
-      }
-    }
-
-    result.ok = Boolean(result.title || result.images.length > 0);
-  } catch {
-    // Graceful fallback if H5 API blocked
-  } finally {
-    clearTimeout(timer);
-  }
-  return result;
-}
-
-async function fetchTaobaoMetadata(targetUrl: string) {
-  const result = {
-    finalUrl: targetUrl,
-    resolvedItemId: '',
-    title: '',
-    description: '',
-    images: [] as string[],
-    priceCnyHints: [] as string[],
-    wasBlocked: false,
-    rawSnippet: '',
-  };
-
-  if (!targetUrl || !isSafeExternalUrl(targetUrl)) {
-    return result;
-  }
-
-  const isShihuoTarget = /shihuo\.cn|hupu\.com/i.test(targetUrl);
-  const isWegouTarget = /szwego\.com|wsxcme\.com|wegooooo\.com/i.test(targetUrl);
-
-  const fetchWithTimeout = async (urlToFetch: string) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    try {
-      const response = await fetch(urlToFetch, {
-        redirect: 'follow',
-        signal: controller.signal,
-        headers: {
-          'User-Agent':
-            isShihuoTarget || isWegouTarget
-              ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
-              : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-          ...(isShihuoTarget ? { Referer: 'https://www.shihuo.cn/' } : {}),
-          ...(isWegouTarget ? { Referer: 'https://www.szwego.com/' } : {}),
-        },
-      });
-      const text = await response.text();
-      return { finalUrl: response.url || urlToFetch, html: text, status: response.status };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  try {
-    let page = await fetchWithTimeout(targetUrl);
-    result.finalUrl = page.finalUrl;
-
-    // Follow JS or meta-refresh redirect if present
-    const redirectMatch =
-      page.html.match(/var\s+url\s*=\s*['"](https?:\/\/[^'"]+)['"]/i) ||
-      page.html.match(/window\.location(?:\.href)?\s*=\s*['"](https?:\/\/[^'"]+)['"]/i) ||
-      page.html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)["']/i);
-    if (redirectMatch && isSafeExternalUrl(redirectMatch[1])) {
-      try {
-        page = await fetchWithTimeout(redirectMatch[1]);
-        result.finalUrl = page.finalUrl;
-      } catch {
-        // Keep initial response if redirect fetch fails
-      }
-    }
-
-    const resolvedIdMatch =
-      result.finalUrl.match(/[?&](?:id|goods_id|style_id|styleId|goodsId)=([A-Za-z0-9_-]{4,})/i) ||
-      result.finalUrl.match(/\/(?:item|detail|goods|style)\/(\d{4,})(?:\.htm|\.html)?/i) ||
-      targetUrl.match(/(?:theme_detail|goods_detail|weshop\/goods)\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+)/i) ||
-      page.html.match(/itemId["']?\s*[:=]\s*["']?(\d{8,14})/i);
-    result.resolvedItemId = resolvedIdMatch ? resolvedIdMatch[1] : '';
-
-    const html = page.html || '';
-    const lowerHtml = html.toLowerCase();
-    const isNowShihuo = /shihuo\.cn|hupu\.com/i.test(result.finalUrl) || isShihuoTarget;
-    const isNowWegou = /szwego\.com|wsxcme\.com|wegooooo\.com/i.test(result.finalUrl) || isWegouTarget;
-
-    if (
-      lowerHtml.includes('punish') ||
-      lowerHtml.includes('_____tmd_____') ||
-      lowerHtml.includes('rgv587_flag') ||
-      lowerHtml.includes('sec.taobao.com') ||
-      lowerHtml.includes('login.taobao.com') ||
-      result.finalUrl.includes('login.taobao.com') ||
-      result.finalUrl.includes('sec.taobao.com')
-    ) {
-      result.wasBlocked = true;
-    }
-
-    // Secondary attempt via world.taobao.com if Taobao main page was blocked and we have an itemId
-    let activeHtml = html;
-    if (result.wasBlocked && result.resolvedItemId && !isNowShihuo && !isNowWegou) {
-      try {
-        const worldPage = await fetchWithTimeout(`https://world.taobao.com/item/${result.resolvedItemId}.htm`);
-        if (worldPage.html && !worldPage.html.toLowerCase().includes('punish')) {
-          activeHtml = worldPage.html;
-          result.wasBlocked = false;
-        }
-      } catch {
-        // Keep original
-      }
-    }
-
-    // For 微购相册 hash-routed links (#/theme_detail/<shopId>/<goodsId>), also try /weshop/goods/<shopId>/<goodsId>
-    if (isNowWegou) {
-      const wegouHashMatch = targetUrl.match(
-        /#\/(?:theme_detail|goods_detail)\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/i
-      );
-      if (wegouHashMatch) {
-        try {
-          const parsedTarget = new URL(targetUrl);
-          const ssrCandidate = `${parsedTarget.origin}/weshop/goods/${wegouHashMatch[1]}/${wegouHashMatch[2]}`;
-          if (isSafeExternalUrl(ssrCandidate)) {
-            const ssrPage = await fetchWithTimeout(ssrCandidate);
-            if (ssrPage.html && ssrPage.html.length > activeHtml.length) {
-              activeHtml = ssrPage.html;
-            }
-          }
-        } catch {
-          // Keep initial response
-        }
-      }
-    }
-
-    const getMeta = (prop: string) => {
-      const m1 = activeHtml.match(
-        new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i')
-      );
-      const m2 = activeHtml.match(
-        new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i')
-      );
-      return (m1?.[1] || m2?.[1] || '').trim();
-    };
-
-    const titleTag = (activeHtml.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '').trim();
-    const ogTitle = getMeta('og:title');
-    result.title = ogTitle || (titleTag && !/login|登录|验证码|安全验证/i.test(titleTag) ? titleTag : '');
-    result.description = getMeta('og:description') || getMeta('description');
-
-    const candidateImgs = new Set<string>();
-    const ogImg = normalizeImageUrl(getMeta('og:image'));
-    if (ogImg) candidateImgs.add(ogImg);
-
-    // Match Taobao/Tmall alicdn, 识货 (hupucdn), and 微购相册 (szwego/wsxcme/wegooooo/xcimg) images
-    const cdnMatches =
-      activeHtml.match(
-        /(?:https?:)?\/\/(?:img|gw|gd\d+|cbu01\.alicdn\.com|shihuo\.hupucdn\.com|xcimg\.szwego\.com|[^"'\\\s<>)]*\.szwego\.com|[^"'\\\s<>)]*\.wsxcme\.com|[^"'\\\s<>)]*\.wegooooo\.com|[^"'\\\s<>)]*\.hupucdn\.com|[^"'\\\s<>)]*\.hoopchina\.com\.cn|[^"'\\\s<>)]*\.alicdn\.com|[^"'\\\s<>)]*\.geilicdn\.com)\/[^"'\\\s<>)]+\.(?:jpg|jpeg|png|webp)/gi
-      ) || [];
-    for (const img of cdnMatches.slice(0, 16)) {
-      const normalized = normalizeImageUrl(img);
-      if (
-        normalized &&
-        !normalized.includes('favicon') &&
-        !normalized.includes('logo') &&
-        !normalized.includes('avatar') &&
-        !normalized.includes('icon')
-      ) {
-        candidateImgs.add(normalized);
-      }
-    }
-
-    // For 识货 & 微购相册 pages, also check JSON image fields/arrays
-    if (isNowShihuo || isNowWegou) {
-      const jsonPicMatches =
-        activeHtml.match(
-          /"(?:img|pic|image|logo|cover|img_url|imgSrc|headImg)"\s*:\s*"((?:https?:)?\/\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/gi
-        ) || [];
-      for (const m of jsonPicMatches.slice(0, 12)) {
-        const urlPart = m.replace(/^"[^"]+"\s*:\s*"/, '').replace(/"$/, '');
-        const normalized = normalizeImageUrl(urlPart);
-        if (normalized && !normalized.includes('avatar') && !normalized.includes('icon')) {
-          candidateImgs.add(normalized);
-        }
-      }
-
-      const arrayImgMatches = activeHtml.match(/"imgs(?:Src)?"\s*:\s*\[([^\]]+)\]/gi) || [];
-      for (const arrBlock of arrayImgMatches.slice(0, 3)) {
-        const urlsInArr = arrBlock.match(/https?:\/\/[^"'\s,\]]+\.(?:jpg|jpeg|png|webp)[^"'\s,\]]*/gi) || [];
-        for (const u of urlsInArr.slice(0, 8)) {
-          const normalized = normalizeImageUrl(u);
-          if (normalized && !normalized.includes('avatar') && !normalized.includes('icon')) {
-            candidateImgs.add(normalized);
-          }
-        }
-      }
-    }
-
-    result.images = Array.from(candidateImgs).slice(0, 8);
-
-    const priceMatches =
-      activeHtml.match(
-        /(?:[¥￥💰]\s*\d+(?:\.\d{1,2})?|"(?:price|min_price|official_price|lowestPrice|wholesalePrice|pfPrice)"\s*:\s*"?\d+(?:\.\d{1,2})?"?)/gi
-      ) || [];
-    result.priceCnyHints = Array.from(new Set(priceMatches)).slice(0, 8);
-
-    // Extract embedded state snippet if present for richer AI context
-    const stateMatch = activeHtml.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-    const plainText = activeHtml
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    result.rawSnippet = (stateMatch ? stateMatch[1].slice(0, 1600) + ' | ' : '') + plainText.slice(0, 1400);
-  } catch {
-    result.wasBlocked = true;
-  }
-
-  return result;
-}
-
-// 15. Admin Import Product from Taobao / 识货 (Shihuo) / 微购相册 Link / Share Text / Screenshot
+// 16. Server-Side Taobao/Tmall Auto-Fill & Honest Failure Reporting (No Fabricated Data)
 app.post('/api/admin/import-taobao', async (req, res) => {
-  const {
-    pin,
-    taobaoInput,
-    imageBase64,
-    exchangeRateCnyToUsd = 7.1,
-    profitMarginUsd = 5,
-  } = req.body || {};
-
-  if (pin !== db.settings.adminPin) {
+  const { pin, taobaoInput } = req.body || {};
+  if (!(await isAuthorizedAdminRequest(req, pin))) {
     return res.status(401).json({ error: 'លេខកូដសម្ងាត់ Admin មិនត្រឹមត្រូវ (Invalid PIN)' });
   }
 
-  const rawInput = typeof taobaoInput === 'string' ? taobaoInput.trim() : '';
-  const hasImage = typeof imageBase64 === 'string' && imageBase64.startsWith('data:image/');
+  const rawInput = String(taobaoInput || '');
+  const result = await fetchTaobaoProductServerSide(rawInput, MEDIA_DIR);
 
-  if (!rawInput && !hasImage) {
-    return res.status(400).json({ error: 'សូមបញ្ចូលលីង Taobao / 识货 / 微购相册 ឬបង្ហោះរូបភាព Screenshot ផលិតផល' });
+  const dupByResolved = result.resolvedUrl
+    ? findDuplicateTaobaoProduct(result.resolvedUrl, db.products)
+    : null;
+  const dupByInitial = result.reference.cleanUrl
+    ? findDuplicateTaobaoProduct(result.reference.cleanUrl, db.products)
+    : null;
+  const dupById = result.reference.itemId
+    ? findDuplicateTaobaoProduct(`https://item.taobao.com/item.htm?id=${result.reference.itemId}`, db.products)
+    : null;
+  const duplicate = dupByResolved || dupByInitial || dupById;
+
+  return res.status(200).json({
+    ...result,
+    duplicateProduct: duplicate
+      ? { id: duplicate.id, code: duplicate.code, nameKh: duplicate.nameKh, status: duplicate.status || 'published' }
+      : null,
+  });
+});
+
+// 17. Taobao App Screenshot AI Extraction (Server-Side Gemini Vision, Honest Fallback When Unavailable)
+app.post('/api/admin/analyze-taobao-screenshot', async (req, res) => {
+  const { pin, imageDataUrl, mimeType } = req.body || {};
+  if (!(await isAuthorizedAdminRequest(req, pin))) {
+    return res.status(401).json({ error: 'លេខកូដសម្ងាត់ Admin មិនត្រឹមត្រូវ (Invalid PIN)' });
   }
 
-  const isMiniProgram = /#小程序:\/\//i.test(rawInput);
-  const { extractedUrl, itemId, shareTitle, isShihuo, isWegou } = extractTaobaoInputDetails(rawInput);
-
-  if (isMiniProgram && !extractedUrl && !hasImage) {
-    return res.status(400).json({
-      error:
-        'លីង "#小程序://..." គឺជាលីងបើកក្នុង WeChat (Mini Program) ដែលប្រព័ន្ធខាងក្រៅមិនអាចបើកទាញទិន្នន័យដោយផ្ទាល់បានទេ។ សូមចម្លងជាលីងវេបសាយ (https://...) ឬភ្ជាប់រូបភាព Screenshot ទំនិញជំនួសវិញ!',
-    });
-  }
-
-  const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) {
-    return res.status(500).json({
-      error: 'ម៉ាស៊ីនមេមិនទាន់បានកំណត់ GEMINI_API_KEY សម្រាប់បកប្រែភាសាខ្មែរទេ។ (សូមបន្ថែម GEMINI_API_KEY ក្នុង Vercel Environment Variables)',
-    });
-  }
-
-  const scraped = extractedUrl
-    ? await fetchTaobaoMetadata(extractedUrl)
-    : {
-        finalUrl: '',
-        resolvedItemId: '',
-        title: '',
-        description: '',
-        images: [] as string[],
-        priceCnyHints: [] as string[],
-        wasBlocked: false,
-        rawSnippet: '',
-      };
-
-  const finalItemId = itemId || scraped.resolvedItemId;
-  const h5Detail =
-    finalItemId && !isShihuo && !isWegou && /^\d+$/.test(finalItemId)
-      ? await fetchTaobaoH5Detail(finalItemId)
-      : {
-          title: '',
-          images: [] as string[],
-          priceText: '',
-          skuProps: [] as { name: string; values: string[] }[],
-          specsText: '',
-          ok: false,
-        };
-
-  const combinedTitle = h5Detail.title || scraped.title || shareTitle;
-  const combinedImages = Array.from(new Set([...h5Detail.images, ...scraped.images])).slice(0, 8);
-  const combinedPriceHints = [h5Detail.priceText ? `¥${h5Detail.priceText}` : '', ...scraped.priceCnyHints].filter(
-    Boolean
+  const result = await analyzeTaobaoScreenshotWithGemini(
+    String(imageDataUrl || ''),
+    mimeType ? String(mimeType) : undefined
   );
-
-  const ai = new GoogleGenAI({
-    apiKey: geminiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-
-  const isQuotaError = (err: any) => {
-    const msg = String(err?.message || err || '');
-    return (
-      err?.status === 429 ||
-      msg.includes('429') ||
-      msg.includes('RESOURCE_EXHAUSTED') ||
-      msg.toLowerCase().includes('quota')
-    );
-  };
-
-  const generateWithModelFallback = async (makeRequest: (modelName: string) => Promise<any>) => {
-    try {
-      return await makeRequest('gemini-4-hydrogen');
-    } catch (primaryErr: any) {
-      if (isQuotaError(primaryErr)) {
-        return await makeRequest('gemini-3.1-flash-lite');
-      }
-      throw primaryErr;
-    }
-  };
-
-  // Step 1: Grounded URL / Search lookup only when title could not be scraped at all (conserves daily API quota)
-  let groundedSummary = '';
-  const needsGrounding = Boolean(extractedUrl) && !combinedTitle && !hasImage;
-
-  if (needsGrounding) {
-    try {
-      const lookupPrompt = [
-        isWegou
-          ? 'Find real product details for this 微购相册 (Szwego / wsxcme.com / wegooooo.com) album item.'
-          : isShihuo
-          ? 'Find real product details for this 识货 (Shihuo / shihuo.cn) item.'
-          : 'Find real product details for this Taobao/Tmall/1688 item.',
-        extractedUrl ? `URL: ${extractedUrl}` : '',
-        scraped.finalUrl && scraped.finalUrl !== extractedUrl ? `Resolved URL: ${scraped.finalUrl}` : '',
-        finalItemId ? `Item ID: ${finalItemId}` : '',
-        rawInput ? `Raw Input: ${rawInput}` : '',
-        'Return factual details found: exact product title, brand/model, category, price in CNY (¥), material/specs, available sizes, available colors/colorways, and any real direct product image URL (e.g., img.alicdn.com, shihuo.hupucdn.com, xcimg.szwego.com) if available. Do not invent URLs or prices.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const groundedRes = await generateWithModelFallback((model) =>
-        ai.models.generateContent({
-          model,
-          contents: lookupPrompt,
-          config: {
-            tools: [{ urlContext: {} }, { googleSearch: {} }],
-          },
-        })
-      );
-      groundedSummary = groundedRes.text || '';
-    } catch (groundErr: any) {
-      console.warn('Source grounded lookup warning:', groundErr?.message || groundErr);
-    }
-  }
-
-  // Existing categories in the catalog so AI reuses existing slugs cleanly or creates a fitting new one
-  const existingCategoriesMap = new Map<string, string>();
-  db.products.forEach((p) => {
-    if (p.category && p.categoryKh) {
-      existingCategoriesMap.set(p.category, p.categoryKh);
-    }
-  });
-  const existingCategoriesText = Array.from(existingCategoriesMap.entries())
-    .map(([slug, kh]) => `"${slug}" (${kh})`)
-    .join(', ');
-
-  const rate = Number(exchangeRateCnyToUsd) > 0 ? Number(exchangeRateCnyToUsd) : 7.1;
-  const margin = Number(profitMarginUsd) >= 0 ? Number(profitMarginUsd) : 5;
-  const preservedHashUrl =
-    extractedUrl.includes('#') &&
-    scraped.finalUrl &&
-    scraped.finalUrl.split('#')[0] === extractedUrl.split('#')[0]
-      ? extractedUrl
-      : scraped.finalUrl || extractedUrl || '';
-
-  // Step 2: Structured JSON Extraction + Natural Cambodian Khmer E-Commerce Translation
-  try {
-    const skuSummary =
-      h5Detail.skuProps.length > 0
-        ? h5Detail.skuProps.map((p) => `${p.name}: ${p.values.join(', ')}`).join(' | ')
-        : '(none)';
-
-    const platformLabel = isWegou
-      ? '微购相册 (Szwego / Weishang Album)'
-      : isShihuo
-      ? '识货 (Shihuo)'
-      : 'Taobao / Tmall / China Marketplace';
-
-    const systemAndUserPrompt = `You are a Cambodian fashion & lifestyle e-commerce merchandising assistant for "MSPN ONLINE STORE" (Pre-order from China).
-Analyze ALL provided product signals (Taobao / Tmall / 识货 Shihuo / 微购相册 Szwego link or share text, H5 API SKU/specs, scraped HTML metadata, grounded web lookup, and optional product screenshot) and output structured JSON for the store's product form.
-
-Input signals:
-- Platform detected: ${platformLabel}
-- Raw user input: ${rawInput || '(none)'}
-- Extracted URL: ${extractedUrl || '(none)'}
-- Final resolved URL: ${scraped.finalUrl || '(none)'}
-- Item ID: ${finalItemId || '(none)'}
-- Share title snippet: ${shareTitle || '(none)'}
-- H5 API title: ${h5Detail.title || '(none)'}
-- H5 SKU options (sizes & colors): ${skuSummary}
-- H5 Product specifications/material: ${h5Detail.specsText || '(none)'}
-- Direct scrape blocked by anti-bot: ${scraped.wasBlocked && !h5Detail.ok ? 'YES' : 'NO'}
-- Scraped title: ${scraped.title || '(none)'}
-- Scraped description: ${scraped.description || '(none)'}
-- Price hints (CNY): ${combinedPriceHints.join(', ') || '(none)'}
-- Product image URLs: ${combinedImages.join(', ') || '(none)'}
-- Scraped page text snippet: ${scraped.rawSnippet || '(none)'}
-- Grounded search/URL context notes: ${groundedSummary || '(none)'}
-
-Existing store categories: ${existingCategoriesText || '"clothing" (ខោអាវ), "shoes" (ស្បែកជើង), "belts" (ខ្សែក្រវ៉ាត់), "watch" (នាឡិកា), "accessories" (គ្រឿងតុបតែង)'}
-
-Rules:
-1. "nameKh": Translate/adapt the product title into catchy, natural Cambodian e-commerce Khmer (concise & accurate).
-2. "nameEn": Clean, accurate English product name & colorway/model translated from the source product.
-3. "descriptionKh": Write a clear, persuasive product description in natural Khmer (2-4 sentences) describing style, fabric/material, fit, usage, and Pre-Order 7-14 days from China.
-4. "category": Choose an appropriate lowercase English slug. Reuse an existing store category slug when the product belongs there ("clothing", "shoes", "belts", "watch", "accessories"), OR create a clean new category slug if the product is a distinct type (e.g. "bags", "eyewear", "hats", "sports", "electronics", "beauty", "perfume").
-5. "categoryKh": Matching natural Khmer category name for "category" (e.g. "ខោអាវ", "ស្បែកជើង", "ខ្សែក្រវ៉ាត់", "នាឡិកា", "គ្រឿងតុបតែង", or for new types: "កាបូប", "វ៉ែនតា", "មួក", "សម្ភារៈកីឡា", "គ្រឿងអេឡិចត្រូនិក", "គ្រឿងសម្អាង", "ទឹកអប់").
-6. "priceCny": Extract the CNY (¥) price as a number if found in the input, H5 API, scrape, grounded notes, or screenshot; otherwise 0.
-7. "priceUsd": If priceCny > 0, calculate ((priceCny / ${rate}) + ${margin}) rounded to nearest 0.50 (minimum 5). If priceCny == 0, estimate a sensible USD price or 0 if completely unknown.
-8. "originalPriceUsd": Roughly 1.25x priceUsd rounded to nearest integer (or 0 if priceUsd == 0).
-9. "image": Choose the best REAL product image URL from Product image URLs or Grounded notes (must be a real http/https URL, e.g. img.alicdn.com, shihuo.hupucdn.com, xcimg.szwego.com). NEVER fabricate or guess an image URL — return "" if no real image URL was retrieved.
-10. "badge": Short Khmer merchandising badge like "ម៉ូដថ្មី", "ពេញនិយម", or "Pre-Order".
-11. "sizes": Extract real sizes from H5 SKU / scraped data / Shihuo size table if available, otherwise realistic sizes for the product (e.g. ["M", "L", "XL", "2XL"] for clothing, ["39", "40", "41", "42", "43"] for shoes, ["Free Size"] for bags/belts/watch/accessories).
-12. "colors": Extract real colors/colorways from H5 SKU / scraped data / Shihuo / screenshot if available (translated clearly e.g. "ខ្មៅ (Black)", "ស (White)", "ខៀវ (Navy)"), as 1-5 objects { "name": string, "hex": string }.
-13. "statusMessageKh": One concise Khmer sentence summarizing what was auto-filled (mention if Taobao/识货 blocked automatic image/price access and suggest uploading a screenshot or verifying the image/price).`;
-
-    const parts: any[] = [{ text: systemAndUserPrompt }];
-    if (hasImage) {
-      const imgMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      if (imgMatch) {
-        parts.push({
-          inlineData: {
-            mimeType: imgMatch[1],
-            data: imgMatch[2],
-          },
-        });
-      }
-    }
-
-    const structuredRes = await generateWithModelFallback((model) =>
-      ai.models.generateContent({
-        model,
-        contents: parts,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              nameKh: { type: Type.STRING },
-              nameEn: { type: Type.STRING },
-              descriptionKh: { type: Type.STRING },
-              category: { type: Type.STRING },
-              categoryKh: { type: Type.STRING },
-              priceCny: { type: Type.NUMBER },
-              priceUsd: { type: Type.NUMBER },
-              originalPriceUsd: { type: Type.NUMBER },
-              image: { type: Type.STRING },
-              badge: { type: Type.STRING },
-              sizes: { type: Type.ARRAY, items: { type: Type.STRING } },
-              colors: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    hex: { type: Type.STRING },
-                  },
-                  required: ['name', 'hex'],
-                },
-              },
-              statusMessageKh: { type: Type.STRING },
-            },
-            required: [
-              'nameKh',
-              'nameEn',
-              'descriptionKh',
-              'category',
-              'categoryKh',
-              'priceCny',
-              'priceUsd',
-              'image',
-              'sizes',
-              'colors',
-              'statusMessageKh',
-            ],
-          },
-        },
-      })
-    );
-
-    const parsed = JSON.parse(structuredRes.text || '{}');
-    const rawCatSlug = String(parsed.category || 'clothing')
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9-_]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
-    const category = rawCatSlug || 'clothing';
-
-    const defaultCatKhMap: Record<string, string> = {
-      clothing: 'ខោអាវ',
-      shoes: 'ស្បែកជើង',
-      belts: 'ខ្សែក្រវ៉ាត់',
-      watch: 'នាឡិកា',
-      accessories: 'គ្រឿងតុបតែង',
-      bags: 'កាបូប',
-      eyewear: 'វ៉ែនតា',
-      hats: 'មួក',
-      sports: 'សម្ភារៈកីឡា',
-      electronics: 'គ្រឿងអេឡិចត្រូនិក',
-      beauty: 'គ្រឿងសម្អាង',
-      perfume: 'ទឹកអប់',
-    };
-    const categoryKh =
-      existingCategoriesMap.get(category) ||
-      (typeof parsed.categoryKh === 'string' && parsed.categoryKh.trim()) ||
-      defaultCatKhMap[category] ||
-      'ទំនិញផ្សេងៗ';
-
-    const normalizedImg = normalizeImageUrl(parsed.image || combinedImages[0] || '');
-    const galleryImages = Array.from(new Set([normalizedImg, ...combinedImages].filter(Boolean))).slice(0, 8);
-
-    const cleanedColors =
-      Array.isArray(parsed.colors) && parsed.colors.length > 0
-        ? parsed.colors
-            .map((c: any, idx: number) => ({
-              name: String(c?.name || '').trim(),
-              hex: String(c?.hex || '#111111').trim() || '#111111',
-              ...(galleryImages[idx] ? { image: galleryImages[idx] } : {}),
-            }))
-            .filter((c: any) => Boolean(c.name))
-        : [{ name: 'ខ្មៅ (Black)', hex: '#111111', ...(galleryImages[0] ? { image: galleryImages[0] } : {}) }];
-
-    const priceCny = Number(parsed.priceCny) || 0;
-    const computedPriceUsd =
-      priceCny > 0
-        ? Math.max(1, Math.round((priceCny / rate + margin) * 2) / 2)
-        : Number(parsed.priceUsd) || 0;
-    const originalPriceUsd =
-      Number(parsed.originalPriceUsd) > computedPriceUsd
-        ? Number(parsed.originalPriceUsd)
-        : computedPriceUsd > 0
-        ? Math.round(computedPriceUsd * 1.25)
-        : 0;
-
-    res.json({
-      success: true,
-      product: {
-        nameKh: parsed.nameKh || '',
-        nameEn: parsed.nameEn || '',
-        descriptionKh: parsed.descriptionKh || '',
-        category,
-        categoryKh,
-        priceUsd: computedPriceUsd,
-        originalPriceUsd: originalPriceUsd || undefined,
-        image: normalizedImg,
-        images: galleryImages,
-        sourceUrl: preservedHashUrl,
-        badge: parsed.badge || 'ម៉ូដថ្មី',
-        sizes: Array.isArray(parsed.sizes) && parsed.sizes.length > 0 ? parsed.sizes : ['M', 'L', 'XL'],
-        colors: cleanedColors,
-      },
-      meta: {
-        priceCny,
-        extractedUrl,
-        sourceUrl: preservedHashUrl,
-        platform: isWegou ? 'wegou' : isShihuo ? 'shihuo' : 'taobao',
-        itemId: finalItemId,
-        wasBlockedByTaobao: scraped.wasBlocked && !h5Detail.ok && !normalizedImg && !hasImage,
-        hasRealImage: Boolean(normalizedImg),
-        statusMessageKh: parsed.statusMessageKh || 'បានបកប្រែ និងបំពេញទិន្នន័យរួចរាល់!',
-      },
-    });
-  } catch (err: any) {
-    console.error('Source link import error:', err);
-
-    if (isQuotaError(err)) {
-      const cnyMatch = (combinedPriceHints[0] || rawInput).match(/[¥￥💰]\s*(\d+(?:\.\d{1,2})?)/);
-      const fallbackPriceCny = cnyMatch ? parseFloat(cnyMatch[1]) : 0;
-      const fallbackPriceUsd =
-        fallbackPriceCny > 0 ? Math.max(1, Math.round((fallbackPriceCny / rate + margin) * 2) / 2) : 0;
-
-      if (combinedTitle || combinedImages.length > 0 || fallbackPriceCny > 0) {
-        return res.json({
-          success: true,
-          product: {
-            nameKh: combinedTitle || '',
-            nameEn: combinedTitle || '',
-            descriptionKh: 'ទំនិញ Pre-Order គុណភាពល្អ នាំចូលផ្ទាល់ពីប្រទេសចិន រង់ចាំ ៧-១៤ ថ្ងៃ។',
-            category: 'clothing',
-            categoryKh: 'ខោអាវ',
-            priceUsd: fallbackPriceUsd,
-            image: combinedImages[0] || '',
-            images: combinedImages,
-            sourceUrl: preservedHashUrl,
-            badge: 'ម៉ូដថ្មី',
-            sizes: ['M', 'L', 'XL'],
-            colors: [
-              {
-                name: 'ខ្មៅ (Black)',
-                hex: '#111111',
-                ...(combinedImages[0] ? { image: combinedImages[0] } : {}),
-              },
-            ],
-          },
-          meta: {
-            priceCny: fallbackPriceCny,
-            extractedUrl,
-            sourceUrl: preservedHashUrl,
-            platform: isWegou ? 'wegou' : isShihuo ? 'shihuo' : 'taobao',
-            itemId: finalItemId,
-            wasBlockedByTaobao: combinedImages.length === 0,
-            hasRealImage: combinedImages.length > 0,
-            statusMessageKh:
-              'កូតា AI បកប្រែប្រចាំថ្ងៃបានអស់ (Free Tier 20 ដង/ថ្ងៃ) ប៉ុន្តែប្រព័ន្ធបានទាញរូបភាព និងទិន្នន័យពីលីងជូន — សូមកែឈ្មោះជាភាសាខ្មែរខាងក្រោម!',
-          },
-        });
-      }
-
-      return res.status(429).json({
-        error:
-          'កូតា AI បកប្រែស្វ័យប្រវត្តិប្រចាំថ្ងៃបានអស់ហើយ (Free Tier កំណត់ 20 ដង/ថ្ងៃ)។ អ្នកនៅតែអាចបំពេញឈ្មោះ តម្លៃ រូបភាព និងលីងទំនិញដោយផ្ទាល់ខាងក្រោម ហើយរក្សាទុកបានធម្មតា!',
-      });
-    }
-
-    res.status(500).json({
-      error:
-        'មិនអាចទាញទិន្នន័យពីលីងនេះបានទេ សូមពិនិត្យលីងម្ដងទៀត ឬបំពេញព័ត៌មាន និងបង្ហោះរូបភាពទំនិញដោយផ្ទាល់ខាងក្រោម។',
-    });
-  }
+  return res.status(200).json(result);
 });
 
 export default app;

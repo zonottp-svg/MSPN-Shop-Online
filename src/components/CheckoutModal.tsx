@@ -2,7 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, Upload, AlertCircle, ShoppingBag, ArrowLeft, ArrowRight, Send, CreditCard, ShieldCheck, Truck, Copy, Check } from 'lucide-react';
 import { CartItem } from '../types/cart';
 import { Order } from '../types/store';
-import { STORE_INFO, DELIVERY_FEES, DeliveryZone, EXCHANGE_RATE, formatUsd, formatKhr } from '../data/products';
+import {
+  STORE_INFO,
+  DELIVERY_FEES,
+  DeliveryZone,
+  EXCHANGE_RATE,
+  formatUsd,
+  formatKhr,
+  getVariantPriceUsd,
+} from '../data/products';
 import { AbaKhqrCard } from './AbaKhqrCard';
 import { auth } from '../lib/firebase';
 import { saveOrderInFirestore } from '../lib/storeFirestore';
@@ -56,11 +64,16 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   if (!isOpen) return null;
 
   const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-  const subtotalUsd = items.reduce((sum, item) => sum + item.product.priceUsd * item.quantity, 0);
+  const subtotalUsd = items.reduce(
+    (sum, item) => sum + getVariantPriceUsd(item.product, item.selectedSize, item.selectedColor) * item.quantity,
+    0
+  );
   const activeDelivery = DELIVERY_FEES[deliveryZone];
   const deliveryFeeUsd = activeDelivery.feeUsd;
   const totalUsd = subtotalUsd + deliveryFeeUsd;
   const totalKhr = Math.round(totalUsd * EXCHANGE_RATE);
+  const depositUsd = Math.round(totalUsd * 50) / 100;
+  const remainingUsd = Math.round((totalUsd - depositUsd) * 100) / 100;
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -106,17 +119,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       customerAddress: address.trim(),
       customerTelegram: telegram.trim(),
       customerNote: combinedNote,
-      items: items.map((i) => ({
-        productId: i.product.id,
-        productCode: i.product.code,
-        productNameKh: i.product.nameKh,
-        selectedSize: i.selectedSize,
-        selectedColor: i.selectedColor.name,
-        quantity: i.quantity,
-        unitPriceUsd: i.product.priceUsd,
-        totalPriceUsd: i.product.priceUsd * i.quantity,
-        ...(i.product.sourceUrl ? { sourceUrl: i.product.sourceUrl } : {}),
-      })),
+      items: items.map((i) => {
+        const unitPriceUsd = getVariantPriceUsd(i.product, i.selectedSize, i.selectedColor);
+        return {
+          productId: i.product.id,
+          productCode: i.product.code,
+          productNameKh: i.product.nameKh,
+          selectedSize: i.selectedSize,
+          selectedColor: i.selectedColor.name,
+          quantity: i.quantity,
+          unitPriceUsd,
+          totalPriceUsd: unitPriceUsd * i.quantity,
+        };
+      }),
       totalUsd,
       totalKhr,
       paymentMethod,
@@ -354,10 +369,26 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 </div>
                 <div className="flex justify-between items-baseline pt-1.5 border-t border-stone-200 font-bold text-neutral-900">
                   <span>សរុបរួមទាំងអស់៖</span>
-                  <span className="text-rose-600 text-sm tabular-nums">
+                  <span className="text-neutral-900 text-sm tabular-nums">
                     {formatUsd(totalUsd)} ({formatKhr(totalUsd)})
                   </span>
                 </div>
+                {paymentMethod === 'deposit_aba' && (
+                  <div className="pt-1.5 mt-1 border-t border-dashed border-amber-300 space-y-1 bg-amber-50/70 -mx-1 px-2 py-1.5 rounded-lg">
+                    <div className="flex justify-between items-baseline font-bold text-rose-600">
+                      <span>ត្រូវកក់មុន ៥០% ឥឡូវនេះ៖</span>
+                      <span className="text-sm tabular-nums">
+                        {formatUsd(depositUsd)} ({formatKhr(depositUsd)})
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-baseline text-[11px] text-amber-800 font-medium">
+                      <span>នៅសល់ ៥០% (ទូទាត់ពេលទំនិញមកដល់)៖</span>
+                      <span className="font-mono font-semibold">
+                        {formatUsd(remainingUsd)} ({formatKhr(remainingUsd)})
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Payment Method Selector */}
@@ -376,7 +407,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     }`}
                   >
                     <p className="font-bold">ស្កេន ABA KHQR (១០០%)</p>
-                    <p className="text-[11px] text-neutral-500 mt-0.5">ទូទាត់សរុប {formatUsd(totalUsd)}</p>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">ទូទាត់ពេញ {formatUsd(totalUsd)}</p>
                   </button>
 
                   <button
@@ -389,7 +420,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     }`}
                   >
                     <p className="font-bold">កក់ប្រាក់ ៥០% តាម ABA</p>
-                    <p className="text-[11px] text-neutral-500 mt-0.5">កក់ {formatUsd(totalUsd * 0.5)} (នៅសល់ពេលទំនិញមកដល់)</p>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      កក់ {formatUsd(depositUsd)} (នៅសល់ {formatUsd(remainingUsd)})
+                    </p>
                   </button>
                 </div>
               </div>
@@ -397,7 +430,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               {/* ABA KHQR Card */}
               <div className="bg-slate-50 p-3 sm:p-4 rounded-2xl border border-neutral-200">
                 <AbaKhqrCard
-                  amountUsd={paymentMethod === 'deposit_aba' ? totalUsd * 0.5 : totalUsd}
+                  amountUsd={paymentMethod === 'deposit_aba' ? depositUsd : totalUsd}
+                  amountLabelKh={
+                    paymentMethod === 'deposit_aba'
+                      ? 'ទឹកប្រាក់កក់ ៥០% ត្រូវស្កេនឥឡូវនេះ'
+                      : 'ទឹកប្រាក់សរុបត្រូវទូទាត់ (១០០%)'
+                  }
+                  remainingAmountUsd={paymentMethod === 'deposit_aba' ? remainingUsd : undefined}
                   orderDescription={`កុម្ម៉ង់ទំនិញ ${totalItemCount} មុខ សម្រាប់ ${name}`}
                   showCardHeader={false}
                 />
@@ -569,6 +608,34 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <strong>{formatUsd(completedOrder.totalUsd)}</strong>
                   </span>
                 </div>
+                <div className="flex justify-between items-center text-[11px] pt-1 border-t border-neutral-200/70">
+                  <span className="text-neutral-600">វិធីទូទាត់៖</span>
+                  {completedOrder.paymentMethod === 'deposit_aba' ? (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px]">
+                      កក់ប្រាក់ ៥០% តាម ABA
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                      ទូទាត់ពេញ ១០០% (ABA KHQR)
+                    </span>
+                  )}
+                </div>
+                {completedOrder.paymentMethod === 'deposit_aba' && (() => {
+                  const dep = Math.round(completedOrder.totalUsd * 50) / 100;
+                  const rem = Math.round((completedOrder.totalUsd - dep) * 100) / 100;
+                  return (
+                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] space-y-0.5">
+                      <div className="flex justify-between font-bold text-rose-600">
+                        <span>បានកក់មុន ៥០%៖</span>
+                        <span>{formatUsd(dep)} ({formatKhr(dep)})</span>
+                      </div>
+                      <div className="flex justify-between font-semibold text-amber-900">
+                        <span>នៅសល់ពេលទំនិញមកដល់៖</span>
+                        <span>{formatUsd(rem)} ({formatKhr(rem)})</span>
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div className="text-[11px] text-neutral-500">
                   ទីតាំងដឹកជញ្ជូន៖ {completedOrder.customerAddress}
                 </div>
@@ -593,13 +660,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <a
                   href={`${STORE_INFO.telegramUrl}?text=${encodeURIComponent(
                     (() => {
-                      const links = completedOrder.items
-                        .filter((it) => it.sourceUrl)
-                        .map((it) => `• ${it.productNameKh}: ${it.sourceUrl}`)
-                        .join('\n');
-                      return `សួស្តី ${STORE_INFO.name}! ខ្ញុំបានបញ្ជាទិញទំនិញលើវេបសាយជោគជ័យហើយ (កូដ #${completedOrder.id}) សរុប ${formatUsd(completedOrder.totalUsd)}។${
-                        links ? `\n\nលីងទំនិញ៖\n${links}` : ''
-                      }\n\nខ្ញុំចង់ផ្ទៀងផ្ទាត់ការកុម្ម៉ង់នេះ!`;
+                      const dep = Math.round(completedOrder.totalUsd * 50) / 100;
+                      const payInfo =
+                        completedOrder.paymentMethod === 'deposit_aba'
+                          ? `សរុប ${formatUsd(completedOrder.totalUsd)} (កក់មុន ៥០% = ${formatUsd(dep)})`
+                          : `សរុប ${formatUsd(completedOrder.totalUsd)}`;
+                      return `សួស្តី ${STORE_INFO.name}! ខ្ញុំបានបញ្ជាទិញទំនិញលើវេបសាយជោគជ័យហើយ (កូដ #${completedOrder.id}) ${payInfo}។\n\nខ្ញុំចង់ផ្ទៀងផ្ទាត់ការកុម្ម៉ង់នេះ!`;
                     })()
                   )}`}
                   target="_blank"

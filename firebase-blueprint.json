@@ -59,11 +59,6 @@
           "type": "array",
           "description": "Gallery image URLs or compressed data URLs"
         },
-        "sourceUrl": {
-          "type": "string",
-          "description": "Source marketplace URL (Taobao / Shihuo / Wegou)",
-          "maxLength": 1500
-        },
         "badge": {
           "type": "string",
           "description": "Short promotional badge text",
@@ -73,9 +68,32 @@
           "type": "array",
           "description": "Available sizes"
         },
+        "sizePriceDiffs": {
+          "type": "object",
+          "description": "Optional per-size price adjustments in USD"
+        },
+        "sizeChartNoteKh": {
+          "type": "string",
+          "description": "Khmer size chart or weight/height guide",
+          "maxLength": 1000
+        },
+        "waitDays": {
+          "type": "string",
+          "description": "Pre-order wait timeframe in Khmer",
+          "maxLength": 80
+        },
+        "isSampleImage": {
+          "type": "boolean",
+          "description": "Whether the product currently displays a sample placeholder photo"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published"],
+          "description": "Only published products are stored in the public catalog"
+        },
         "colors": {
           "type": "array",
-          "description": "Available color options with optional image links"
+          "description": "Available color options with optional image links and price differences"
         },
         "descriptionKh": {
           "type": "string",
@@ -160,14 +178,83 @@
         "updatedAt"
       ]
     },
+    "AdminProduct": {
+      "title": "AdminProduct",
+      "description": "Admin-only product workspace record containing Draft/Published status and private Taobao sourcing/cost/markup data.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "nameKh": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "nameEn": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "categoryKh": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "priceUsd": { "type": "number" },
+        "originalPriceUsd": { "type": "number" },
+        "image": { "type": "string", "minLength": 1, "maxLength": 600000 },
+        "images": { "type": "array" },
+        "badge": { "type": "string", "maxLength": 80 },
+        "sizes": { "type": "array" },
+        "sizePriceDiffs": { "type": "object" },
+        "sizeChartNoteKh": { "type": "string", "maxLength": 1000 },
+        "waitDays": { "type": "string", "maxLength": 80 },
+        "isSampleImage": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "colors": { "type": "array" },
+        "descriptionKh": { "type": "string", "maxLength": 4000 },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "sourceUrl": { "type": "string", "maxLength": 1500 },
+        "taobaoItemId": { "type": "string", "maxLength": 64 },
+        "referenceTitleZh": { "type": "string", "maxLength": 500 },
+        "referenceShopName": { "type": "string", "maxLength": 200 },
+        "taobaoScreenshotUrl": { "type": "string", "maxLength": 600000 },
+        "costCny": { "type": "number" },
+        "chinaShippingCny": { "type": "number" },
+        "weightKg": { "type": "number" },
+        "cnyRateUsed": { "type": "number" },
+        "shippingPerKgUsed": { "type": "number" },
+        "markupPercentUsed": { "type": "number" },
+        "roundingStepUsed": { "type": "number" },
+        "calculatedCostUsd": { "type": "number" },
+        "calculatedIntlShippingUsd": { "type": "number" },
+        "suggestedPriceUsd": { "type": "number" },
+        "isTaobaoImport": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "code",
+        "nameKh",
+        "nameEn",
+        "category",
+        "categoryKh",
+        "priceUsd",
+        "image",
+        "sizes",
+        "colors",
+        "descriptionKh",
+        "status",
+        "rating",
+        "reviewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminConfig": {
       "title": "AdminConfig",
-      "description": "Private admin-only configuration including Telegram Bot credentials and Admin PIN.",
+      "description": "Private admin-only configuration including Telegram Bot credentials, Admin PIN, and Taobao pricing defaults.",
       "type": "object",
       "properties": {
         "telegramBotToken": { "type": "string", "maxLength": 200 },
         "telegramChatId": { "type": "string", "maxLength": 80 },
         "adminPin": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "taobaoCnyPerUsd": { "type": "number" },
+        "shippingPerKgUsd": { "type": "number" },
+        "defaultMarkupPercent": { "type": "number" },
+        "priceRoundingStep": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["telegramBotToken", "telegramChatId", "adminPin", "updatedAt"]
@@ -294,7 +381,11 @@
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Publicly readable product catalog managed exclusively by store administrators."
+      "description": "Publicly readable published product catalog without owner-only Taobao links or cost fields."
+    },
+    "/adminProducts/{productId}": {
+      "schema": { "$ref": "#/entities/AdminProduct" },
+      "description": "Admin-only draft & published product catalog with private Taobao links, CNY costs, weights, and markups."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StorePublicSettings" },
@@ -302,7 +393,7 @@
     },
     "/adminConfig/{configId}": {
       "schema": { "$ref": "#/entities/AdminConfig" },
-      "description": "Private Telegram bot token and admin PIN settings at /adminConfig/telegram, strictly admin-only."
+      "description": "Private Telegram bot token, admin PIN, and Taobao pricing defaults at /adminConfig/telegram, strictly admin-only."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },

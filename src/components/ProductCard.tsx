@@ -1,6 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ShoppingBag, Send, Check, ChevronLeft, ChevronRight, Images } from 'lucide-react';
-import { Product, ProductColor, formatUsd, formatKhr, STORE_INFO } from '../data/products';
+import {
+  Product,
+  ProductColor,
+  formatUsd,
+  formatKhr,
+  STORE_INFO,
+  getVariantPriceUsd,
+  isProductSampleImage,
+} from '../data/products';
 
 interface ProductCardProps {
   product: Product;
@@ -65,10 +73,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     setTimeout(() => setIsAdded(false), 1800);
   };
 
+  const activePriceUsd = getVariantPriceUsd(product, selectedSize, selectedColor);
+  const showSampleBadge = isProductSampleImage(product, activeImage);
+
   const telegramOrderUrl = `${STORE_INFO.telegramUrl}?text=${encodeURIComponent(
-    `សួស្តី ${STORE_INFO.name}! ខ្ញុំចង់កុម្ម៉ង់ទំនិញ Pre-order:\n- ឈ្មោះទំនិញ៖ ${product.nameKh} (${product.code})\n- តម្លៃ៖ ${formatUsd(product.priceUsd)} (${formatKhr(product.priceUsd)})\n- ទំហំ៖ ${selectedSize}\n- ពណ៌៖ ${selectedColor.name}${
-      product.sourceUrl ? `\n- លីងទំនិញ៖ ${product.sourceUrl}` : ''
-    }\n\nតើខ្ញុំអាចទូទាត់ប្រាក់កក់តាម ABA Bank ឥឡូវនេះបានទេ?`
+    `សួស្តី ${STORE_INFO.name}! ខ្ញុំចង់កុម្ម៉ង់ទំនិញ Pre-order:\n- ឈ្មោះទំនិញ៖ ${product.nameKh} (${product.code})\n- តម្លៃ៖ ${formatUsd(activePriceUsd)} (${formatKhr(activePriceUsd)})\n- ទំហំ៖ ${selectedSize}\n- ពណ៌៖ ${selectedColor.name}\n\nតើខ្ញុំអាចទូទាត់ប្រាក់កក់តាម ABA Bank ឥឡូវនេះបានទេ?`
   )}`;
 
   return (
@@ -101,7 +110,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         </div>
 
         {/* Sample Image Label (រូបគំរូ) */}
-        {(activeImage || product.image || '').startsWith('/assets/images/') && (
+        {showSampleBadge && (
           <span className="absolute bottom-2 left-2 bg-white/90 backdrop-blur-md text-[#111113] text-[10px] font-bold px-2 py-0.5 rounded-md border border-stone-200/80 shadow-2xs pointer-events-none">
             រូបគំរូ
           </span>
@@ -216,30 +225,34 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           {/* Pricing */}
           <div className="pt-1 flex items-baseline gap-1.5 flex-wrap">
             <span className="text-sm sm:text-lg font-extrabold text-[#111113] tabular-nums font-ui">
-              {formatUsd(product.priceUsd)}
+              {formatUsd(activePriceUsd)}
             </span>
             <span className="hidden sm:inline text-[11px] text-stone-500 tabular-nums ml-auto font-ui font-medium">
-              ≈ {formatKhr(product.priceUsd)}
+              ≈ {formatKhr(activePriceUsd)}
             </span>
           </div>
 
           {/* Compact Desktop Size Selector (Hidden on narrow mobile cards for clean scanning) */}
           <div className="hidden sm:block pt-2 border-t border-stone-100" onClick={(e) => e.stopPropagation()}>
             <div className="flex flex-wrap gap-1">
-              {product.sizes.slice(0, 3).map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => setSelectedSize(size)}
-                  className={`px-2 py-0.5 text-[10px] font-ui font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    selectedSize === size
-                      ? 'bg-[#111113] text-white border-[#111113]'
-                      : 'bg-[#FAF9F6] text-stone-700 border-stone-200 hover:border-stone-400'
-                  }`}
-                >
-                  {size.split(' ')[0]}
-                </button>
-              ))}
+              {product.sizes.slice(0, 3).map((size) => {
+                const diff = product.sizePriceDiffs?.[size];
+                return (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => setSelectedSize(size)}
+                    className={`px-2 py-0.5 text-[10px] font-ui font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      selectedSize === size
+                        ? 'bg-[#111113] text-white border-[#111113]'
+                        : 'bg-[#FAF9F6] text-stone-700 border-stone-200 hover:border-stone-400'
+                    }`}
+                  >
+                    {size.split(' ')[0]}
+                    {typeof diff === 'number' && diff !== 0 ? ` (${diff > 0 ? '+' : ''}$${diff})` : ''}
+                  </button>
+                );
+              })}
               {product.sizes.length > 3 && (
                 <span className="text-[10px] text-stone-400 self-center font-ui">
                   +{product.sizes.length - 3}

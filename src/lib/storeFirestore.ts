@@ -16,6 +16,7 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { PRODUCTS, Product, STORE_INFO, EXCHANGE_RATE } from '../data/products';
 import { Order, StoreSettings } from '../types/store';
+import { DEFAULT_TAOBAO_PRICING, sanitizePublicProduct } from './taobaoImport';
 
 export interface StorePublicSettingsDoc {
   storeName: string;
@@ -38,6 +39,10 @@ export interface AdminConfigDoc {
   telegramBotToken: string;
   telegramChatId: string;
   adminPin: string;
+  taobaoCnyPerUsd?: number;
+  shippingPerKgUsd?: number;
+  defaultMarkupPercent?: number;
+  priceRoundingStep?: 0.5 | 1;
   updatedAt?: any;
 }
 
@@ -67,8 +72,7 @@ function sanitizeId(raw: string): string {
   return cleaned.slice(0, 128) || `id-${Date.now()}`;
 }
 
-function buildProductPayload(product: Partial<Product>, idOverride?: string) {
-  const safeId = sanitizeId(idOverride || product.id || `p-${Date.now()}`);
+function buildCoreProductFields(product: Partial<Product>, safeId: string) {
   const rawGallery = Array.isArray(product.images)
     ? product.images.filter((u): u is string => typeof u === 'string' && u.trim().length > 0).slice(0, 12)
     : [];
@@ -87,11 +91,17 @@ function buildProductPayload(product: Partial<Product>, idOverride?: string) {
     ? product.colors
         .filter((c) => c && typeof c.name === 'string' && c.name.trim())
         .slice(0, 20)
-        .map((c) => ({
-          name: String(c.name).trim().slice(0, 80),
-          hex: String(c.hex || '#111111').trim().slice(0, 20),
-          ...(c.image ? { image: String(c.image).slice(0, 600000) } : {}),
-        }))
+        .map((c) => {
+          const item: Record<string, any> = {
+            name: String(c.name).trim().slice(0, 80),
+            hex: String(c.hex || '#111111').trim().slice(0, 20),
+          };
+          if (c.image) item.image = String(c.image).slice(0, 600000);
+          if (typeof c.priceDiffUsd === 'number' && Number.isFinite(c.priceDiffUsd) && c.priceDiffUsd !== 0) {
+            item.priceDiffUsd = Math.round(c.priceDiffUsd * 100) / 100;
+          }
+          return item;
+        })
     : [];
 
   const payload: Record<string, any> = {
@@ -117,14 +127,130 @@ function buildProductPayload(product: Partial<Product>, idOverride?: string) {
   if (Number.isFinite(Number(product.originalPriceUsd)) && Number(product.originalPriceUsd) > 0) {
     payload.originalPriceUsd = Number(product.originalPriceUsd);
   }
-  if (typeof product.sourceUrl === 'string' && product.sourceUrl.trim()) {
-    payload.sourceUrl = product.sourceUrl.trim().slice(0, 1500);
-  }
   if (typeof product.badge === 'string' && product.badge.trim()) {
     payload.badge = product.badge.trim().slice(0, 80);
   }
+  if (product.sizePriceDiffs && typeof product.sizePriceDiffs === 'object') {
+    const cleanDiffs: Record<string, number> = {};
+    Object.entries(product.sizePriceDiffs).forEach(([k, v]) => {
+      const cleanKey = String(k || '').trim().slice(0, 80);
+      const numVal = Number(v);
+      if (cleanKey && Number.isFinite(numVal) && numVal !== 0) {
+        cleanDiffs[cleanKey] = Math.round(numVal * 100) / 100;
+      }
+    });
+    if (Object.keys(cleanDiffs).length > 0) {
+      payload.sizePriceDiffs = cleanDiffs;
+    }
+  }
+  if (typeof product.sizeChartNoteKh === 'string' && product.sizeChartNoteKh.trim()) {
+    payload.sizeChartNoteKh = product.sizeChartNoteKh.trim().slice(0, 1000);
+  }
+  if (typeof product.waitDays === 'string' && product.waitDays.trim()) {
+    payload.waitDays = product.waitDays.trim().slice(0, 80);
+  }
+  if (typeof product.isSampleImage === 'boolean') {
+    payload.isSampleImage = product.isSampleImage;
+  }
+
+  return payload;
+}
+
+/**
+ * Strictly sanitized payload for public `/products` collection:
+ * Always published, never contains sourceUrl or CNY/shipping/markup owner fields.
+ */
+function buildPublicProductPayload(product: Partial<Product>, idOverride?: string) {
+  const safeId = sanitizeId(idOverride || product.id || `p-${Date.now()}`);
+  const payload = buildCoreProductFields(product, safeId);
+  payload.status = 'published';
+  return { safeId, payload };
+}
+
+/**
+ * Full admin payload for `/adminProducts` private workspace:
+ * Stores Draft/Published status plus owner-only Taobao reference & cost calculation fields.
+ */
+function buildAdminProductPayload(product: Partial<Product>, idOverride?: string) {
+  const safeId = sanitizeId(idOverride || product.id || `p-${Date.now()}`);
+  const payload = buildCoreProductFields(product, safeId);
+  payload.status = product.status === 'draft' ? 'draft' : 'published';
+
+  if (typeof product.sourceUrl === 'string' && product.sourceUrl.trim()) {
+    payload.sourceUrl = product.sourceUrl.trim().slice(0, 1500);
+  }
+  if (typeof product.taobaoItemId === 'string' && product.taobaoItemId.trim()) {
+    payload.taobaoItemId = product.taobaoItemId.trim().slice(0, 64);
+  }
+  if (typeof product.referenceTitleZh === 'string' && product.referenceTitleZh.trim()) {
+    payload.referenceTitleZh = product.referenceTitleZh.trim().slice(0, 500);
+  }
+  if (typeof product.referenceShopName === 'string' && product.referenceShopName.trim()) {
+    payload.referenceShopName = product.referenceShopName.trim().slice(0, 200);
+  }
+  if (typeof product.taobaoScreenshotUrl === 'string' && product.taobaoScreenshotUrl.trim()) {
+    payload.taobaoScreenshotUrl = product.taobaoScreenshotUrl.trim().slice(0, 600000);
+  }
+  if (typeof product.costCny === 'number' && Number.isFinite(product.costCny) && product.costCny >= 0) {
+    payload.costCny = product.costCny;
+  }
+  if (typeof product.chinaShippingCny === 'number' && Number.isFinite(product.chinaShippingCny) && product.chinaShippingCny >= 0) {
+    payload.chinaShippingCny = product.chinaShippingCny;
+  }
+  if (typeof product.weightKg === 'number' && Number.isFinite(product.weightKg) && product.weightKg >= 0) {
+    payload.weightKg = product.weightKg;
+  }
+  if (typeof product.cnyRateUsed === 'number' && Number.isFinite(product.cnyRateUsed) && product.cnyRateUsed > 0) {
+    payload.cnyRateUsed = product.cnyRateUsed;
+  }
+  if (typeof product.shippingPerKgUsed === 'number' && Number.isFinite(product.shippingPerKgUsed) && product.shippingPerKgUsed >= 0) {
+    payload.shippingPerKgUsed = product.shippingPerKgUsed;
+  }
+  if (typeof product.markupPercentUsed === 'number' && Number.isFinite(product.markupPercentUsed) && product.markupPercentUsed >= 0) {
+    payload.markupPercentUsed = product.markupPercentUsed;
+  }
+  if (product.roundingStepUsed === 0.5 || product.roundingStepUsed === 1) {
+    payload.roundingStepUsed = product.roundingStepUsed;
+  }
+  if (typeof product.calculatedCostUsd === 'number' && Number.isFinite(product.calculatedCostUsd) && product.calculatedCostUsd >= 0) {
+    payload.calculatedCostUsd = product.calculatedCostUsd;
+  }
+  if (
+    typeof product.calculatedIntlShippingUsd === 'number' &&
+    Number.isFinite(product.calculatedIntlShippingUsd) &&
+    product.calculatedIntlShippingUsd >= 0
+  ) {
+    payload.calculatedIntlShippingUsd = product.calculatedIntlShippingUsd;
+  }
+  if (typeof product.suggestedPriceUsd === 'number' && Number.isFinite(product.suggestedPriceUsd) && product.suggestedPriceUsd >= 0) {
+    payload.suggestedPriceUsd = product.suggestedPriceUsd;
+  }
+  if (typeof product.isTaobaoImport === 'boolean') {
+    payload.isTaobaoImport = product.isTaobaoImport;
+  }
 
   return { safeId, payload };
+}
+
+const LEGACY_IMAGE_MAP: Record<string, string> = {
+  '/assets/images/product_tshirt_streetwear_1794414887323.jpg': '/assets/images/blank_black_tshirt_1797500316678.jpg',
+  '/assets/images/product_tshirt_chalk_white_1794831962175.jpg': '/assets/images/clean_tshirt_chalk_white.jpg',
+  '/assets/images/product_sneakers_sport_1794414888593.jpg': '/assets/images/blank_sport_sneakers_1797500317064.jpg',
+  '/assets/images/product_leather_belt_1794414888555.jpg': '/assets/images/clean_leather_belt_brown.jpg',
+  '/assets/images/product_luxury_watch_1794831962141.jpg': '/assets/images/clean_luxury_watch.jpg',
+};
+const remapImg = (url?: string) => (url && LEGACY_IMAGE_MAP[url]) || url;
+
+function mapDocToProduct(id: string, raw: Record<string, any>): Product & { sortOrder?: number } {
+  return {
+    ...raw,
+    id,
+    image: remapImg(raw.image) || '/assets/images/blank_black_tshirt_1797500316678.jpg',
+    images: Array.isArray(raw.images) ? raw.images.map((u: string) => remapImg(u) || u) : undefined,
+    colors: Array.isArray(raw.colors)
+      ? raw.colors.map((c: any) => ({ ...c, ...(c.image ? { image: remapImg(c.image) } : {}) }))
+      : [],
+  } as Product & { sortOrder?: number };
 }
 
 export function subscribeStoreProducts(
@@ -149,33 +275,15 @@ export function subscribeStoreProducts(
     }
   };
 
-  const LEGACY_IMAGE_MAP: Record<string, string> = {
-    '/assets/images/product_tshirt_streetwear_1794414887323.jpg': '/assets/images/blank_black_tshirt_1797500316678.jpg',
-    '/assets/images/product_tshirt_chalk_white_1794831962175.jpg': '/assets/images/clean_tshirt_chalk_white.jpg',
-    '/assets/images/product_sneakers_sport_1794414888593.jpg': '/assets/images/blank_sport_sneakers_1797500317064.jpg',
-    '/assets/images/product_leather_belt_1794414888555.jpg': '/assets/images/clean_leather_belt_brown.jpg',
-    '/assets/images/product_luxury_watch_1794831962141.jpg': '/assets/images/clean_luxury_watch.jpg',
-  };
-  const remapImg = (url?: string) => (url && LEGACY_IMAGE_MAP[url]) || url;
-
   const productsQuery = collection(db, 'products');
   const unsubProducts = onSnapshot(
     productsQuery,
     (snapshot) => {
       productsLoaded = true;
       latestProducts = snapshot.docs
-        .map((d) => {
-          const raw = d.data() as any;
-          return {
-            ...raw,
-            id: d.id,
-            image: remapImg(raw.image) || '/assets/images/blank_black_tshirt_1797500316678.jpg',
-            images: Array.isArray(raw.images) ? raw.images.map((u: string) => remapImg(u) || u) : undefined,
-            colors: Array.isArray(raw.colors)
-              ? raw.colors.map((c: any) => ({ ...c, ...(c.image ? { image: remapImg(c.image) } : {}) }))
-              : [],
-          } as Product & { sortOrder?: number };
-        })
+        .map((d) => mapDocToProduct(d.id, d.data() as Record<string, any>))
+        .filter((p) => p.status !== 'draft')
+        .map((p) => sanitizePublicProduct(p))
         .sort((a: any, b: any) => (Number(b.sortOrder) || 0) - (Number(a.sortOrder) || 0));
       emitIfReady();
     },
@@ -212,6 +320,70 @@ export function subscribeStoreProducts(
   };
 }
 
+/**
+ * Admin-only product subscription: merges `/adminProducts` (Drafts + Published + private Taobao costs)
+ * with any legacy docs still residing only in `/products`.
+ */
+export function subscribeAdminProducts(
+  onData: (products: Product[]) => void,
+  onError?: (err: Error) => void
+) {
+  const adminDocsMap = new Map<string, Product & { sortOrder?: number }>();
+  const publicDocsMap = new Map<string, Product & { sortOrder?: number }>();
+  let adminLoaded = false;
+  let publicLoaded = false;
+
+  const emitMerged = () => {
+    if (!adminLoaded && !publicLoaded) return;
+    const merged = new Map<string, Product & { sortOrder?: number }>();
+    publicDocsMap.forEach((p, id) => merged.set(id, { status: 'published', ...p }));
+    adminDocsMap.forEach((p, id) => merged.set(id, p));
+    const list = Array.from(merged.values()).sort(
+      (a, b) => (Number(b.sortOrder) || 0) - (Number(a.sortOrder) || 0)
+    );
+    onData(list);
+  };
+
+  const unsubAdmin = onSnapshot(
+    collection(db, 'adminProducts'),
+    (snapshot) => {
+      adminLoaded = true;
+      adminDocsMap.clear();
+      snapshot.docs.forEach((d) => {
+        adminDocsMap.set(d.id, mapDocToProduct(d.id, d.data() as Record<string, any>));
+      });
+      emitMerged();
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'adminProducts');
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
+    }
+  );
+
+  const unsubPublic = onSnapshot(
+    collection(db, 'products'),
+    (snapshot) => {
+      publicLoaded = true;
+      publicDocsMap.clear();
+      snapshot.docs.forEach((d) => {
+        publicDocsMap.set(d.id, mapDocToProduct(d.id, d.data() as Record<string, any>));
+      });
+      emitMerged();
+    },
+    () => {
+      // Ignore secondary listener error if primary adminProducts works
+    }
+  );
+
+  return () => {
+    unsubAdmin();
+    unsubPublic();
+  };
+}
+
 export function subscribeStorePublicSettings(onData: (settings: Partial<StoreSettings>) => void) {
   return onSnapshot(
     doc(db, 'settings', 'store'),
@@ -231,8 +403,8 @@ export function subscribeStorePublicSettings(onData: (settings: Partial<StoreSet
 }
 
 /**
- * Seeds the default 9 products + store settings in Firestore when needed.
- * Note: Once products exist in Firestore, deleting individual products keeps them deleted.
+ * Seeds the default 9 products + store settings in Firestore when needed, and mirrors
+ * existing `/products` entries into `/adminProducts` so drafts & owner fields stay isolated.
  */
 export async function ensureCatalogSeededInFirestore(
   initialApiProducts?: Product[],
@@ -253,39 +425,64 @@ export async function ensureCatalogSeededInFirestore(
     handleFirestoreError(err, OperationType.LIST, 'products');
   }
 
+  let existingAdminProductsSnap;
+  try {
+    existingAdminProductsSnap = await getDocs(collection(db, 'adminProducts'));
+  } catch {
+    existingAdminProductsSnap = null;
+  }
+
   const alreadyInitialized = storeSnap.exists() && storeSnap.data()?.catalogInitialized === true;
-  if (alreadyInitialized && (!existingProductsSnap.empty || !forceReseedIfEmpty)) {
+  const adminNeedsSync = existingAdminProductsSnap ? existingAdminProductsSnap.empty && !existingProductsSnap.empty : false;
+
+  if (alreadyInitialized && (!existingProductsSnap.empty || !forceReseedIfEmpty) && !adminNeedsSync) {
     return;
   }
 
   const batch = writeBatch(db);
 
-  if (existingProductsSnap.empty) {
+  if (existingProductsSnap.empty && (!alreadyInitialized || forceReseedIfEmpty)) {
     const seedList =
       Array.isArray(initialApiProducts) && initialApiProducts.length > 0 ? initialApiProducts : PRODUCTS;
     const baseTime = Date.now();
     seedList.forEach((prod, idx) => {
-      const { safeId, payload } = buildProductPayload(
-        {
-          ...prod,
-          sortOrder: baseTime - idx * 1000,
-        } as any,
-        prod.id
-      );
-      batch.set(doc(db, 'products', safeId), {
-        ...payload,
+      const sortOrder = baseTime - idx * 1000;
+      const { safeId, payload: publicPayload } = buildPublicProductPayload({ ...prod, sortOrder } as any, prod.id);
+      const { payload: adminPayload } = buildAdminProductPayload({ ...prod, sortOrder, status: 'published' } as any, prod.id);
+
+      batch.set(doc(db, 'adminProducts', safeId), {
+        ...adminPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (prod.status !== 'draft') {
+        batch.set(doc(db, 'products', safeId), {
+          ...publicPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } else if (adminNeedsSync) {
+    existingProductsSnap.docs.forEach((d) => {
+      const raw = d.data() as Record<string, any>;
+      const { safeId, payload: adminPayload } = buildAdminProductPayload({ ...raw, id: d.id } as Product, d.id);
+      batch.set(doc(db, 'adminProducts', safeId), {
+        ...adminPayload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     });
   }
 
-  batch.set(storeRef, {
-    ...DEFAULT_PUBLIC_SETTINGS,
-    ...(storeSnap.exists() ? storeSnap.data() : {}),
-    catalogInitialized: true,
-    updatedAt: serverTimestamp(),
-  });
+  if (!alreadyInitialized || !storeSnap.exists()) {
+    batch.set(storeRef, {
+      ...DEFAULT_PUBLIC_SETTINGS,
+      ...(storeSnap.exists() ? storeSnap.data() : {}),
+      catalogInitialized: true,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   try {
     await batch.commit();
@@ -296,51 +493,93 @@ export async function ensureCatalogSeededInFirestore(
 
 export async function createProductInFirestore(product: Partial<Product>): Promise<Product> {
   const generatedId = product.id ? sanitizeId(product.id) : `p-${Date.now()}`;
-  const { safeId, payload } = buildProductPayload(
-    {
-      ...product,
-      sortOrder: Date.now(),
-    } as any,
-    generatedId
-  );
+  const withOrder = {
+    ...product,
+    sortOrder: Date.now(),
+  } as any;
+  const { safeId, payload: adminPayload } = buildAdminProductPayload(withOrder, generatedId);
+  const { payload: publicPayload } = buildPublicProductPayload(withOrder, generatedId);
 
   try {
-    await setDoc(doc(db, 'products', safeId), {
-      ...payload,
+    await setDoc(doc(db, 'adminProducts', safeId), {
+      ...adminPayload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    if (adminPayload.status === 'published') {
+      await setDoc(doc(db, 'products', safeId), {
+        ...publicPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `products/${safeId}`);
+    handleFirestoreError(err, OperationType.CREATE, `adminProducts/${safeId}`);
   }
 
-  return payload as Product;
+  return adminPayload as Product;
 }
 
 export async function updateProductInFirestore(product: Partial<Product> & { id: string }): Promise<Product> {
   const safeId = sanitizeId(product.id);
-  const { payload } = buildProductPayload(product, safeId);
-  const { id: _id, ...updatableFields } = payload;
+  const { payload: adminPayload } = buildAdminProductPayload(product, safeId);
+  const { payload: publicPayload } = buildPublicProductPayload(product, safeId);
 
-  // Ensure removed optional fields don't remain stale or invalid
   try {
-    await updateDoc(doc(db, 'products', safeId), {
-      ...updatableFields,
-      updatedAt: serverTimestamp(),
-    });
+    const [adminSnap, publicSnap] = await Promise.all([
+      getDoc(doc(db, 'adminProducts', safeId)),
+      getDoc(doc(db, 'products', safeId)),
+    ]);
+
+    if (adminSnap.exists()) {
+      const { id: _id, ...updatableAdmin } = adminPayload;
+      await updateDoc(doc(db, 'adminProducts', safeId), {
+        ...updatableAdmin,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'adminProducts', safeId), {
+        ...adminPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (adminPayload.status === 'published') {
+      if (publicSnap.exists()) {
+        const { id: _pubId, ...updatablePublic } = publicPayload;
+        await updateDoc(doc(db, 'products', safeId), {
+          ...updatablePublic,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(doc(db, 'products', safeId), {
+          ...publicPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (publicSnap.exists()) {
+      // Unpublishing / moving back to Draft removes from public storefront immediately
+      await deleteDoc(doc(db, 'products', safeId));
+    }
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `products/${safeId}`);
+    handleFirestoreError(err, OperationType.UPDATE, `adminProducts/${safeId}`);
   }
 
-  return payload as Product;
+  return adminPayload as Product;
 }
 
 export async function deleteProductFromFirestore(productId: string): Promise<void> {
   const safeId = sanitizeId(productId);
   try {
-    await deleteDoc(doc(db, 'products', safeId));
+    await Promise.all([
+      deleteDoc(doc(db, 'adminProducts', safeId)).catch(() => {}),
+      deleteDoc(doc(db, 'products', safeId)),
+    ]);
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `products/${safeId}`);
+    handleFirestoreError(err, OperationType.DELETE, `adminProducts/${safeId}`);
   }
 }
 
@@ -384,6 +623,30 @@ export async function loadAdminSettingsFromFirestore(fallbackSettings?: Partial<
       publicData.deliveryNoticeKh || fallbackSettings?.deliveryNoticeKh || DEFAULT_PUBLIC_SETTINGS.deliveryNoticeKh,
     exchangeRate: Number(publicData.exchangeRate || fallbackSettings?.exchangeRate || EXCHANGE_RATE),
     adminPin: adminData.adminPin || fallbackSettings?.adminPin || '1234',
+    taobaoCnyPerUsd:
+      Number(adminData.taobaoCnyPerUsd) > 0
+        ? Number(adminData.taobaoCnyPerUsd)
+        : Number(fallbackSettings?.taobaoCnyPerUsd) > 0
+        ? Number(fallbackSettings?.taobaoCnyPerUsd)
+        : DEFAULT_TAOBAO_PRICING.cnyPerUsd,
+    shippingPerKgUsd:
+      typeof adminData.shippingPerKgUsd === 'number' && adminData.shippingPerKgUsd >= 0
+        ? adminData.shippingPerKgUsd
+        : typeof fallbackSettings?.shippingPerKgUsd === 'number' && fallbackSettings.shippingPerKgUsd >= 0
+        ? fallbackSettings.shippingPerKgUsd
+        : DEFAULT_TAOBAO_PRICING.shippingPerKgUsd,
+    defaultMarkupPercent:
+      typeof adminData.defaultMarkupPercent === 'number' && adminData.defaultMarkupPercent >= 0
+        ? adminData.defaultMarkupPercent
+        : typeof fallbackSettings?.defaultMarkupPercent === 'number' && fallbackSettings.defaultMarkupPercent >= 0
+        ? fallbackSettings.defaultMarkupPercent
+        : DEFAULT_TAOBAO_PRICING.markupPercent,
+    priceRoundingStep:
+      adminData.priceRoundingStep === 1 || fallbackSettings?.priceRoundingStep === 1
+        ? adminData.priceRoundingStep === 1
+          ? 1
+          : 0.5
+        : DEFAULT_TAOBAO_PRICING.roundingStep,
   };
 }
 
@@ -410,12 +673,26 @@ export async function saveAdminSettingsInFirestore(settings: StoreSettings): Pro
     { merge: true }
   );
 
+  const cnyRate =
+    Number(settings.taobaoCnyPerUsd) > 0 ? Number(settings.taobaoCnyPerUsd) : DEFAULT_TAOBAO_PRICING.cnyPerUsd;
+  const shipPerKg =
+    Number(settings.shippingPerKgUsd) >= 0 ? Number(settings.shippingPerKgUsd) : DEFAULT_TAOBAO_PRICING.shippingPerKgUsd;
+  const markupPct =
+    Number(settings.defaultMarkupPercent) >= 0
+      ? Number(settings.defaultMarkupPercent)
+      : DEFAULT_TAOBAO_PRICING.markupPercent;
+  const roundStep: 0.5 | 1 = settings.priceRoundingStep === 1 ? 1 : 0.5;
+
   batch.set(
     doc(db, 'adminConfig', 'telegram'),
     {
       telegramBotToken: String(settings.telegramBotToken || '').slice(0, 200),
       telegramChatId: String(settings.telegramChatId || '').slice(0, 80),
       adminPin: String(settings.adminPin || '1234').slice(0, 32),
+      taobaoCnyPerUsd: cnyRate,
+      shippingPerKgUsd: shipPerKg,
+      defaultMarkupPercent: markupPct,
+      priceRoundingStep: roundStep,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
@@ -687,6 +964,7 @@ export async function ensureOrdersSyncedToTracking(orders: Order[]): Promise<voi
       const trackingNeedsSync =
         !trackingSnap.exists() ||
         trackingSnap.data()?.paymentStatus !== order.paymentStatus ||
+        (trackingSnap.data()?.paymentMethod || 'aba_khqr') !== (order.paymentMethod || 'aba_khqr') ||
         (order.carrierName || '') !== (trackingSnap.data()?.carrierName || '') ||
         (order.trackingNumber || '') !== (trackingSnap.data()?.trackingNumber || '') ||
         (order.estimatedArrival || '') !== (trackingSnap.data()?.estimatedArrival || '') ||
@@ -959,6 +1237,10 @@ export function mergeTrackedOrders(apiOrders: Order[], firestoreOrders: Order[])
 
     byId.set(fsOrd.id, {
       ...existing,
+      paymentMethod:
+        preferFs
+          ? fsOrd.paymentMethod || existing.paymentMethod
+          : existing.paymentMethod || fsOrd.paymentMethod,
       paymentStatus: preferFs ? fsOrd.paymentStatus : existing.paymentStatus,
       carrierName: preferFs ? fsOrd.carrierName || existing.carrierName : existing.carrierName || fsOrd.carrierName,
       trackingNumber: preferFs

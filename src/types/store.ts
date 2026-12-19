@@ -51,4 +51,9 @@ export interface StoreSettings {
   deliveryNoticeKh: string;
   exchangeRate: number;
   adminPin: string;
+  // Owner-only Taobao cost & pricing defaults (never exposed to customers)
+  taobaoCnyPerUsd?: number;
+  shippingPerKgUsd?: number;
+  defaultMarkupPercent?: number;
+  priceRoundingStep?: 0.5 | 1;
 }

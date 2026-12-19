@@ -4,6 +4,8 @@ import { STORE_INFO, formatUsd, formatKhr } from '../data/products';
 
 interface AbaKhqrCardProps {
   amountUsd?: number;
+  amountLabelKh?: string;
+  remainingAmountUsd?: number;
   orderDescription?: string;
   onOpenTelegram?: () => void;
   showCardHeader?: boolean;
@@ -11,6 +13,8 @@ interface AbaKhqrCardProps {
 
 export const AbaKhqrCard: React.FC<AbaKhqrCardProps> = ({
   amountUsd,
+  amountLabelKh,
+  remainingAmountUsd,
   orderDescription,
   onOpenTelegram,
   showCardHeader = true,
@@ -98,11 +102,18 @@ export const AbaKhqrCard: React.FC<AbaKhqrCardProps> = ({
           {/* Dynamic Amount Display (If available) */}
           {amountUsd !== undefined && (
             <div className="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-center">
-              <span className="text-xs text-rose-600 font-medium">ទឹកប្រាក់សរុបត្រូវទូទាត់</span>
+              <span className="text-xs text-rose-600 font-semibold">
+                {amountLabelKh || 'ទឹកប្រាក់សរុបត្រូវទូទាត់'}
+              </span>
               <div className="flex items-baseline justify-center gap-2 mt-0.5">
                 <span className="text-2xl font-bold text-rose-700 tabular-nums">{formatUsd(amountUsd)}</span>
                 <span className="text-sm font-semibold text-rose-600/80 tabular-nums">≈ {formatKhr(amountUsd)}</span>
               </div>
+              {remainingAmountUsd !== undefined && remainingAmountUsd > 0 && (
+                <p className="text-[11px] text-amber-800 font-semibold mt-1">
+                  នៅសល់ ៥០% ពេលទំនិញមកដល់៖ {formatUsd(remainingAmountUsd)} ({formatKhr(remainingAmountUsd)})
+                </p>
+              )}
               {orderDescription && (
                 <p className="text-xs text-neutral-500 mt-1 line-clamp-1">{orderDescription}</p>
               )}

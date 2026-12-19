@@ -14,7 +14,11 @@
     "phone2": "071 686 6662",
     "deliveryNoticeKh": "ដឹកជញ្ជូន ២៥ ខេត្ត-ក្រុង (វីរៈប៊ុនថាំ, J&T, ឬ Grab)",
     "exchangeRate": 4100,
-    "adminPin": "1234"
+    "adminPin": "1234",
+    "taobaoCnyPerUsd": 7.1,
+    "shippingPerKgUsd": 3,
+    "defaultMarkupPercent": 30,
+    "priceRoundingStep": 0.5
   },
   "products": [
     {
@@ -292,5 +296,33 @@
       "reviewCount": 0
     }
   ],
-  "orders": []
+  "orders": [
+    {
+      "id": "MSPN-154130",
+      "createdAt": "2026-12-19T02:59:14.130Z",
+      "customerName": "Test Buyer",
+      "customerPhone": "0960000111",
+      "customerAddress": "Phnom Penh",
+      "customerTelegram": "",
+      "customerNote": "",
+      "items": [
+        {
+          "productId": "tb-test-draft-001",
+          "productCode": "MSPN-TB10",
+          "productNameKh": "អាវក្រៅ Taobao សាកល្បង",
+          "selectedSize": "2XL",
+          "selectedColor": "Black",
+          "quantity": 1,
+          "unitPriceUsd": 24.5,
+          "totalPriceUsd": 24.5,
+          "sourceUrl": "https://item.taobao.com/item.htm?id=777888999"
+        }
+      ],
+      "totalUsd": 26,
+      "totalKhr": 106600,
+      "paymentMethod": "deposit_aba",
+      "paymentStatus": "pending",
+      "telegramNotificationStatus": "sent"
+    }
+  ]
 }

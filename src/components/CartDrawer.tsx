@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { CartItem } from '../types/cart';
 import { Order } from '../types/store';
-import { formatUsd, formatKhr, STORE_INFO } from '../data/products';
+import { formatUsd, formatKhr, STORE_INFO, getVariantPriceUsd } from '../data/products';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -112,22 +112,23 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const totalUsd = items.reduce((sum, item) => sum + item.product.priceUsd * item.quantity, 0);
+  const totalUsd = items.reduce(
+    (sum, item) => sum + getVariantPriceUsd(item.product, item.selectedSize, item.selectedColor) * item.quantity,
+    0
+  );
   const totalItemCount = items.reduce((sum, item) => sum + item.quantity, 0);
 
   const generateTelegramMessage = () => {
     let msg = `សួស្តី ${STORE_INFO.name}! ខ្ញុំចង់កុម្ម៉ង់ទំនិញ Pre-order ពីប្រទេសចិន៖\n`;
     msg += `═══════════════════════\n`;
     items.forEach((item, index) => {
+      const unitPrice = getVariantPriceUsd(item.product, item.selectedSize, item.selectedColor);
       msg += `${index + 1}. ${item.product.nameKh}\n`;
       msg += `   • កូដ៖ ${item.product.code}\n`;
       msg += `   • ទំហំ៖ ${item.selectedSize}\n`;
       msg += `   • ពណ៌៖ ${item.selectedColor.name}\n`;
-      msg += `   • ចំនួន៖ ${item.quantity} x ${formatUsd(item.product.priceUsd)}\n`;
-      msg += `   • សរុប៖ ${formatUsd(item.product.priceUsd * item.quantity)}\n`;
-      if (item.product.sourceUrl) {
-        msg += `   • លីងទំនិញ៖ ${item.product.sourceUrl}\n`;
-      }
+      msg += `   • ចំនួន៖ ${item.quantity} x ${formatUsd(unitPrice)}\n`;
+      msg += `   • សរុប៖ ${formatUsd(unitPrice * item.quantity)}\n`;
       msg += `\n`;
     });
     msg += `═══════════════════════\n`;
@@ -316,7 +317,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           {/* Price & Quantity Controls */}
                           <div className="flex items-center justify-between mt-2 pt-1 border-t border-neutral-200/60">
                             <div className="text-xs font-bold text-neutral-900 tabular-nums">
-                              {formatUsd(item.product.priceUsd * item.quantity)}
+                              {formatUsd(
+                                getVariantPriceUsd(item.product, item.selectedSize, item.selectedColor) *
+                                  item.quantity
+                              )}
                             </div>
 
                             <div className="flex items-center border border-neutral-300 rounded-lg bg-white overflow-hidden shadow-2xs">
@@ -579,6 +583,20 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                 <span className="text-neutral-500 text-[11px] ml-1">≈ {formatKhr(order.totalUsd)}</span>
                               </div>
                             </div>
+                            {order.paymentMethod === 'deposit_aba' && (() => {
+                              const dep = Math.round(order.totalUsd * 50) / 100;
+                              const rem = Math.round((order.totalUsd - dep) * 100) / 100;
+                              return (
+                                <div className="pt-1 border-t border-dashed border-amber-200 flex justify-between items-center text-[11px]">
+                                  <span className="font-bold text-amber-800">
+                                    កក់ ៥០%៖ {formatUsd(dep)}
+                                  </span>
+                                  <span className="text-neutral-600 font-semibold">
+                                    នៅសល់៖ {formatUsd(rem)}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           {/* Tracking Details if updated by Admin */}

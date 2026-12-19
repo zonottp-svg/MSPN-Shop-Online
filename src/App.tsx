@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Search, ShoppingBag, Send, Phone, Check, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
-import { PRODUCTS, Product, ProductColor, STORE_INFO } from './data/products';
+import { PRODUCTS, Product, ProductColor, STORE_INFO, getVariantPriceUsd } from './data/products';
 import { CartItem } from './types/cart';
 import { Order, StoreSettings } from './types/store';
 import { Navbar } from './components/Navbar';
@@ -23,6 +23,7 @@ import {
   trackOrdersFromFirestore,
   mergeTrackedOrders,
 } from './lib/storeFirestore';
+import { sanitizePublicProduct } from './lib/taobaoImport';
 
 export default function App() {
   // Products and Settings from Backend
@@ -190,7 +191,12 @@ export default function App() {
       if (!isFirestoreCatalogActive && prodRes.ok) {
         const prodData = await prodRes.json();
         if (Array.isArray(prodData.products) && prodData.products.length > 0) {
-          setProductsList(prodData.products);
+          const publicOnly = prodData.products
+            .filter((p: Product) => p.status !== 'draft')
+            .map((p: Product) => sanitizePublicProduct(p));
+          if (publicOnly.length > 0) {
+            setProductsList(publicOnly);
+          }
         }
       }
 
@@ -211,12 +217,17 @@ export default function App() {
     const unsubProducts = subscribeStoreProducts(
       (liveProducts, isFromCloud) => {
         if (isFromCloud && Array.isArray(liveProducts) && liveProducts.length > 0) {
-          setIsFirestoreCatalogActive(true);
-          setProductsList(liveProducts);
-        } else {
-          setIsFirestoreCatalogActive(false);
-          setProductsList((prev) => (prev.length > 0 ? prev : PRODUCTS));
+          const publicOnly = liveProducts
+            .filter((p) => p.status !== 'draft')
+            .map((p) => sanitizePublicProduct(p));
+          if (publicOnly.length > 0) {
+            setIsFirestoreCatalogActive(true);
+            setProductsList(publicOnly);
+            return;
+          }
         }
+        setIsFirestoreCatalogActive(false);
+        setProductsList((prev) => (prev.length > 0 ? prev : PRODUCTS));
       },
       () => {
         setIsFirestoreCatalogActive(false);
@@ -292,8 +303,9 @@ export default function App() {
     quantity: number
   ) => {
     setIsDetailModalOpen(false);
+    const unitPrice = getVariantPriceUsd(product, size, color);
     handleOpenAbaModal(
-      product.priceUsd * quantity,
+      unitPrice * quantity,
       `${product.nameKh} (ទំហំ ${size}, ពណ៌ ${color.name}) ចំនួន ${quantity}`
     );
   };
@@ -533,7 +545,12 @@ export default function App() {
                 product={product}
                 onAddToCart={(prod, size, col) => handleAddToCart(prod, size, col, 1)}
                 onViewDetails={handleViewDetails}
-                onDirectPay={(prod) => handleOpenAbaModal(prod.priceUsd, prod.nameKh)}
+                onDirectPay={(prod) =>
+                  handleOpenAbaModal(
+                    getVariantPriceUsd(prod, prod.sizes?.[0], prod.colors?.[0]),
+                    prod.nameKh
+                  )
+                }
               />
             ))}
           </div>

@@ -413,9 +413,39 @@ export const TrackOrderModal: React.FC<TrackOrderModalProps> = ({
                               </div>
                             ))}
                           </div>
-                          <div className="pt-2 flex justify-between font-bold text-neutral-900 text-xs">
-                            <span>ទឹកប្រាក់សរុប៖</span>
-                            <span className="text-rose-600">{formatUsd(order.totalUsd)} ({formatKhr(order.totalUsd)})</span>
+                          <div className="pt-2 space-y-1 border-t border-neutral-100 mt-1.5">
+                            <div className="flex justify-between font-bold text-neutral-900 text-xs">
+                              <span>ទឹកប្រាក់សរុប៖</span>
+                              <span className="text-rose-600">{formatUsd(order.totalUsd)} ({formatKhr(order.totalUsd)})</span>
+                            </div>
+                            <div className="flex justify-between items-center text-[11px] text-neutral-600">
+                              <span>ការទូទាត់៖</span>
+                              {order.paymentMethod === 'deposit_aba' ? (
+                                <span className="font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full text-[10px]">
+                                  កក់ប្រាក់ ៥០% តាម ABA
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full text-[10px]">
+                                  ទូទាត់ពេញ ១០០% (ABA KHQR)
+                                </span>
+                              )}
+                            </div>
+                            {order.paymentMethod === 'deposit_aba' && (() => {
+                              const dep = Math.round(order.totalUsd * 50) / 100;
+                              const rem = Math.round((order.totalUsd - dep) * 100) / 100;
+                              return (
+                                <div className="p-2 rounded-lg bg-amber-50/90 border border-amber-200 text-[11px] space-y-0.5 mt-1">
+                                  <div className="flex justify-between font-bold text-amber-900">
+                                    <span>ប្រាក់កក់ ៥០% (Deposit)៖</span>
+                                    <span>{formatUsd(dep)} ({formatKhr(dep)})</span>
+                                  </div>
+                                  <div className="flex justify-between font-semibold text-neutral-700">
+                                    <span>នៅសល់ពេលទំនិញមកដល់៖</span>
+                                    <span>{formatUsd(rem)} ({formatKhr(rem)})</span>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
 
